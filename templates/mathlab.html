@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+
+{% block title %}Math Lab — CryptX{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <span class="eyebrow">CS35 Discrete Mathematical Structures</span>
+  <h1 class="page-title">CryptX Math Lab</h1>
+  <p class="page-subtitle">
+    Interactive demonstrations connecting discrete counting principles and modular arithmetic to password security and classical substitution ciphers.
+  </p>
+</header>
+
+<div class="grid-2">
+  <!-- Tool 1: Password Search-Space Calculator -->
+  <section class="card" aria-labelledby="search-space-heading">
+    <h2 id="search-space-heading" class="card-title">
+      <span class="icon-box" aria-hidden="true">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="4" y="3" width="16" height="18" rx="2"/>
+          <path stroke-linecap="round" d="M8 7h8M8 12h2M14 12h2M8 16h2M14 16h2"/>
+        </svg>
+      </span>
+      Password Search-Space Calculator
+    </h2>
+    <p class="card-copy">
+      Computes the total number of character arrangements using the Fundamental Counting Principle and arbitrary-precision <code>BigInt</code> arithmetic.
+    </p>
+
+    <div class="formula-box" aria-label="Search space formulas">
+      S = N<sup>L</sup> &nbsp;|&nbsp; H = log<sub>2</sub>(S) = L &times; log<sub>2</sub>(N)
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="ss-length">Password Length (L)</label>
+      <input
+        id="ss-length"
+        type="number"
+        min="1"
+        max="256"
+        step="1"
+        value="8"
+        class="input-control"
+        aria-describedby="ss-length-hint"
+      >
+      <p class="form-hint" id="ss-length-hint">Positive integer between 1 and 256.</p>
+    </div>
+
+    <fieldset class="form-group" style="border:0; padding:0; margin-inline:0;">
+      <legend class="form-label">Character Sets Forming Alphabet (N)</legend>
+      <div class="checkbox-grid">
+        <label class="checkbox-card" for="ss-lower">
+          <input id="ss-lower" type="checkbox" data-charset-size="26" checked>
+          <span class="checkbox-meta">
+            <strong>Lowercase (a-z)</strong>
+            <span>26 characters</span>
+          </span>
+        </label>
+
+        <label class="checkbox-card" for="ss-upper">
+          <input id="ss-upper" type="checkbox" data-charset-size="26">
+          <span class="checkbox-meta">
+            <strong>Uppercase (A-Z)</strong>
+            <span>26 characters</span>
+          </span>
+        </label>
+
+        <label class="checkbox-card" for="ss-digits">
+          <input id="ss-digits" type="checkbox" data-charset-size="10">
+          <span class="checkbox-meta">
+            <strong>Digits (0-9)</strong>
+            <span>10 characters</span>
+          </span>
+        </label>
+
+        <label class="checkbox-card" for="ss-special">
+          <input id="ss-special" type="checkbox" data-charset-size="32">
+          <span class="checkbox-meta">
+            <strong>Special Symbols</strong>
+            <span>32 ASCII symbols</span>
+          </span>
+        </label>
+      </div>
+      <p class="form-hint">Documented 32-symbol set: <code>!"#$%&amp;'()*+,-./:;&lt;=&gt;?@[\]^_`{|}~</code></p>
+    </fieldset>
+
+    <div id="ss-error" class="status-box is-error" role="alert" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Invalid Input</span>
+        <p class="status-message" id="ss-error-message"></p>
+      </div>
+    </div>
+
+    <div class="result-grid" aria-live="polite">
+      <div class="metric-tile">
+        <span class="metric-label">Alphabet Size (N)</span>
+        <span class="metric-value" id="ss-alphabet-size">26</span>
+      </div>
+      <div class="metric-tile">
+        <span class="metric-label">Search-Space Bits (H)</span>
+        <span class="metric-value" id="ss-bits">37.60 bits</span>
+      </div>
+      <div class="metric-tile is-wide">
+        <span class="metric-label">Total Combinations (S = N^L)</span>
+        <span class="metric-value" id="ss-combinations">208,827,064,576</span>
+      </div>
+    </div>
+
+    <div class="status-box is-warning">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+        <path stroke-linecap="round" d="M12 10v4m0 3h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Theoretical Search Space Only</span>
+        <p class="status-message">
+          This formula assumes every character is chosen uniformly at random. Human-chosen words, dates, and patterns reduce real-world password strength significantly.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tool 2: Caesar Cipher Demonstration -->
+  <section class="card" aria-labelledby="caesar-heading">
+    <h2 id="caesar-heading" class="card-title">
+      <span class="icon-box" aria-hidden="true">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h10M4 17h16"/>
+        </svg>
+      </span>
+      Caesar Cipher Demonstration
+    </h2>
+    <p class="card-copy">
+      Demonstrates modular addition and subtraction over the residue classes modulo 26 (<code>A=0</code> through <code>Z=25</code>), preserving case, spaces, and punctuation.
+    </p>
+
+    <div class="formula-box" aria-label="Caesar cipher formulas">
+      E(x) = (x + k) mod 26 &nbsp;|&nbsp; D(y) = (y - k) mod 26
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="caesar-input">Input Text</label>
+      <textarea
+        id="caesar-input"
+        class="textarea-control"
+        rows="3"
+        placeholder="Enter alphabetic text (e.g., HELLO)"
+      >HELLO</textarea>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="caesar-shift">Shift Key k (0 to 25)</label>
+      <input
+        id="caesar-shift"
+        type="number"
+        min="0"
+        max="25"
+        step="1"
+        value="3"
+        class="input-control"
+      >
+      <p class="form-hint">Worked example: <code>HELLO</code> with shift <code>3</code> encrypts to <code>KHOOR</code>.</p>
+    </div>
+
+    <div class="btn-row">
+      <button type="button" id="caesar-encrypt-btn" class="btn btn-primary">Encrypt (E)</button>
+      <button type="button" id="caesar-decrypt-btn" class="btn btn-secondary">Decrypt (D)</button>
+    </div>
+
+    <div id="caesar-error" class="status-box is-error" role="alert" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Invalid Shift Value</span>
+        <p class="status-message" id="caesar-error-message"></p>
+      </div>
+    </div>
+
+    <div class="form-group" style="margin-top: 1.1rem; margin-bottom: 0;">
+      <span class="form-label" id="caesar-output-label">Result (<span id="caesar-mode-label">Encrypt, k = 3</span>)</span>
+      <output id="caesar-output" class="cipher-output" for="caesar-input caesar-shift" aria-labelledby="caesar-output-label">KHOOR</output>
+    </div>
+
+    <div class="status-box is-info">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 10v6m0-9h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Educational Only — Not Used for File Encryption</span>
+        <p class="status-message">
+          The Caesar cipher has only 26 possible keys and offers zero real confidentiality. Actual CryptX files are protected exclusively by Argon2id and AES-256-GCM.
+        </p>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/mathlab.js') }}"></script>
+{% endblock %}

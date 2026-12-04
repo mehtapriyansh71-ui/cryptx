@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}About — CryptX{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <span class="eyebrow">Architecture, Cryptography &amp; CS35 Context</span>
+  <h1 class="page-title">About CryptX</h1>
+  <p class="page-subtitle">
+    How CryptX protects files, verifies integrity, and connects practical cryptography to Discrete Mathematical Structures.
+  </p>
+</header>
+
+<div class="grid-2">
+  <article class="card">
+    <h2 class="card-title">What CryptX Does</h2>
+    <p class="card-copy">
+      CryptX is a single-user local web application that protects confidential files up to 20 MiB by encrypting them into self-contained <code>.cryptx</code> packages. When decrypting, CryptX verifies both the password-derived key and the integrity of the encrypted package before restoring the original bytes and sanitized filename.
+    </p>
+  </article>
+
+  <article class="card">
+    <h2 class="card-title">AES-256-GCM Encryption</h2>
+    <p class="card-copy">
+      CryptX encrypts plaintext using AES-256 in Galois/Counter Mode (GCM) with a 256-bit key and a fresh 12-byte random nonce per encryption. Unlike unauthenticated cipher modes, AES-GCM produces a 16-byte authentication tag that protects both the ciphertext and the unencrypted <code>.cryptx</code> header prefix as Associated Authenticated Data (AAD).
+    </p>
+  </article>
+
+  <article class="card">
+    <h2 class="card-title">Argon2id Key Derivation</h2>
+    <p class="card-copy">
+      Human passwords cannot be used directly as 256-bit AES keys. CryptX passes the raw UTF-8 password and a fresh 16-byte random salt into Argon2id (version 19, 19,456 KiB memory cost, time cost 2, parallelism 1) to derive a 32-byte key. Memory hardness slows down GPU and ASIC password-guessing attacks, while random salts ensure identical passwords yield different keys.
+    </p>
+  </article>
+
+  <article class="card">
+    <h2 class="card-title">File Integrity Verification</h2>
+    <p class="card-copy">
+      A standalone hash (such as SHA-256) cannot stop an attacker who replaces both a file and its checksum. CryptX relies on the AES-GCM authentication tag bound to the secret derived key and exact raw header bytes. A wrong password, single flipped ciphertext bit, or altered metadata header fails tag verification and releases zero plaintext.
+    </p>
+  </article>
+</div>
+
+<section class="section-block" aria-labelledby="cs35-heading">
+  <h2 id="cs35-heading" class="section-heading">Discrete Mathematical Structures (CS35) Mapping</h2>
+  <div class="table-wrap card" style="padding: 0;">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Discrete Math Concept</th>
+          <th scope="col">Formula / Formal Model</th>
+          <th scope="col">Role in CryptX</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Laws of Logic</td>
+          <td class="mono">D = V &and; A &and; K</td>
+          <td>Models the conjunctive acceptance condition: valid package structure (V), authentication success (A), and matching password-derived key (K).</td>
+        </tr>
+        <tr>
+          <td>Fundamental Counting Principle</td>
+          <td class="mono">S = N<sup>L</sup></td>
+          <td>Counts all possible character sequences of length L from an alphabet of N symbols in the Password Search-Space Calculator.</td>
+        </tr>
+        <tr>
+          <td>Permutations &amp; Combinations</td>
+          <td class="mono">H = L &times; log<sub>2</sub>(N)</td>
+          <td>Explains ordered arrangements with repetition across selected character-set subsets.</td>
+        </tr>
+        <tr>
+          <td>Modular Arithmetic</td>
+          <td class="mono">E(x) = (x + k) mod 26</td>
+          <td>Implements wrap-around Caesar cipher encryption and inverse shift decryption in the Math Lab.</td>
+        </tr>
+        <tr>
+          <td>Equivalence Relations</td>
+          <td class="mono">a &equiv; b (mod 26)</td>
+          <td>Groups integers congruent modulo 26 into equivalence classes representing letters A through Z.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section-block" aria-labelledby="limitations-heading">
+  <h2 id="limitations-heading" class="section-heading">Prototype Scope &amp; Limitations</h2>
+  <div class="card">
+    <ul style="margin: 0; padding-left: 1.25rem; color: var(--text-secondary); display: grid; gap: 0.5rem;">
+      <li><strong>Trusted local host assumption:</strong> CryptX does not protect against malware, keyloggers, or an attacker with access to the local machine while plaintext or passwords are in memory.</li>
+      <li><strong>No password recovery:</strong> Keys are derived solely from your password and package salt; lost passwords cannot be reset or recovered.</li>
+      <li><strong>No sender signatures:</strong> Symmetric encryption proves possession of the shared password and package integrity, not which human author created the file.</li>
+      <li><strong>Python memory behavior:</strong> Immutable Python <code>bytes</code> objects cannot guarantee immediate zeroization in RAM.</li>
+      <li><strong>Academic prototype:</strong> Built for local single-user demonstration without user accounts, cloud storage, or multi-user access control.</li>
+    </ul>
+  </div>
+</section>
+{% endblock %}

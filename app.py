@@ -1,4 +1,4 @@
-"""Minimal Flask application entrypoint for CryptX (Phase 1)."""
+"""Flask application entrypoint and page routes for CryptX."""
 
 from __future__ import annotations
 
@@ -21,8 +21,35 @@ def create_app(config_object: type[Config] = Config) -> Flask:
 
     @app.get("/")
     def index() -> str:
-        """Render the minimal Phase 1 home route."""
-        return render_template("index.html")
+        """Render the CryptX dashboard."""
+        return render_template("index.html", active_page="dashboard")
+
+    @app.get("/encrypt")
+    def encrypt_page() -> str:
+        """Render the Encrypt File page."""
+        return render_template("encrypt.html", active_page="encrypt")
+
+    @app.get("/decrypt")
+    def decrypt_page() -> str:
+        """Render the Decrypt File page."""
+        return render_template("decrypt.html", active_page="decrypt")
+
+    @app.get("/mathlab")
+    def mathlab_page() -> str:
+        """Render the CS35 Math Lab page."""
+        return render_template("mathlab.html", active_page="mathlab")
+
+    app.add_url_rule(
+        "/math-lab",
+        endpoint="mathlab_alias",
+        view_func=mathlab_page,
+        methods=["GET"],
+    )
+
+    @app.get("/about")
+    def about_page() -> str:
+        """Render the About page."""
+        return render_template("about.html", active_page="about")
 
     @app.get("/health")
     def health() -> Response:
