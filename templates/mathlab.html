@@ -7,7 +7,7 @@
   <span class="eyebrow">CS35 Discrete Mathematical Structures</span>
   <h1 class="page-title">CryptX Math Lab</h1>
   <p class="page-subtitle">
-    Interactive demonstrations connecting discrete counting principles and modular arithmetic to password security and classical substitution ciphers.
+    Interactive demonstrations connecting counting principles, combinatorics, modular equivalence relations, and propositional logic to CryptX.
   </p>
 </header>
 
@@ -24,7 +24,7 @@
       Password Search-Space Calculator
     </h2>
     <p class="card-copy">
-      Computes the total number of character arrangements using the Fundamental Counting Principle and arbitrary-precision <code>BigInt</code> arithmetic.
+      Computes the total number of character sequences using the Fundamental Counting Principle with arbitrary-precision <code>BigInt</code> arithmetic.
     </p>
 
     <div class="formula-box" aria-label="Search space formulas">
@@ -43,7 +43,7 @@
         class="input-control"
         aria-describedby="ss-length-hint"
       >
-      <p class="form-hint" id="ss-length-hint">Positive integer between 1 and 256.</p>
+      <p class="form-hint" id="ss-length-hint">Whole integer from 1 to 256.</p>
     </div>
 
     <fieldset class="form-group" style="border:0; padding:0; margin-inline:0;">
@@ -110,6 +110,13 @@
       </div>
     </div>
 
+    <p class="form-hint mono" id="ss-formula-live" style="margin-top: 0.75rem;">
+      S = 26^8 | H = 8 x log2(26) = 37.60 bits
+    </p>
+    <p class="form-hint">
+      Worked example: <code>N = 26</code>, <code>L = 8</code> gives <code>S = 26^8 = 208,827,064,576</code> and <code>H &approx; 37.60 bits</code>.
+    </p>
+
     <div class="status-box is-warning">
       <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
@@ -118,7 +125,7 @@
       <div>
         <span class="status-label">Theoretical Search Space Only</span>
         <p class="status-message">
-          This formula assumes every character is chosen uniformly at random. Human-chosen words, dates, and patterns reduce real-world password strength significantly.
+          Theoretical search space assumes uniform random independent choices and is not necessarily equivalent to real-world password entropy. Human patterns, dictionary words, and reused phrases reduce effective strength.
         </p>
       </div>
     </div>
@@ -135,7 +142,7 @@
       Caesar Cipher Demonstration
     </h2>
     <p class="card-copy">
-      Demonstrates modular addition and subtraction over the residue classes modulo 26 (<code>A=0</code> through <code>Z=25</code>), preserving case, spaces, and punctuation.
+      Demonstrates modular addition and subtraction over the 26 English letters (<code>A=0</code> through <code>Z=25</code>), preserving letter case, spaces, and punctuation.
     </p>
 
     <div class="formula-box" aria-label="Caesar cipher formulas">
@@ -163,7 +170,7 @@
         value="3"
         class="input-control"
       >
-      <p class="form-hint">Worked example: <code>HELLO</code> with shift <code>3</code> encrypts to <code>KHOOR</code>.</p>
+      <p class="form-hint">Worked example: <code>HELLO</code> with shift <code>3</code> encrypts to <code>KHOOR</code>, and decrypting <code>KHOOR</code> with shift <code>3</code> returns <code>HELLO</code>.</p>
     </div>
 
     <div class="btn-row">
@@ -185,6 +192,7 @@
     <div class="form-group" style="margin-top: 1.1rem; margin-bottom: 0;">
       <span class="form-label" id="caesar-output-label">Result (<span id="caesar-mode-label">Encrypt, k = 3</span>)</span>
       <output id="caesar-output" class="cipher-output" for="caesar-input caesar-shift" aria-labelledby="caesar-output-label">KHOOR</output>
+      <p class="form-hint mono" id="caesar-step-trace">'H' (x=7): (7 + 3) mod 26 = 10 -&gt; 'K'</p>
     </div>
 
     <div class="status-box is-info">
@@ -195,12 +203,84 @@
       <div>
         <span class="status-label">Educational Only — Not Used for File Encryption</span>
         <p class="status-message">
-          The Caesar cipher has only 26 possible keys and offers zero real confidentiality. Actual CryptX files are protected exclusively by Argon2id and AES-256-GCM.
+          The Caesar cipher has only 26 possible keys and is insecure. Real CryptX files are protected exclusively by Argon2id key derivation and AES-256-GCM authenticated encryption.
         </p>
       </div>
     </div>
   </section>
 </div>
+
+<!-- Combinatorics Section -->
+<section class="section-block" aria-labelledby="combinatorics-heading">
+  <h2 id="combinatorics-heading" class="section-heading">Combinatorics &amp; Counting Principles</h2>
+  <div class="grid-3">
+    <article class="card">
+      <h3 class="card-title">Fundamental Counting Principle</h3>
+      <div class="formula-box">S = N &times; N &times; &hellip; &times; N = N<sup>L</sup></div>
+      <p class="card-copy">
+        If a password has <code>L</code> independent positions and each position can take any of <code>N</code> characters (with repetition allowed and order significant), multiplying the <code>N</code> choices across all <code>L</code> positions gives <code>S = N<sup>L</sup></code>.
+      </p>
+    </article>
+
+    <article class="card">
+      <h3 class="card-title">Permutations (Ordered, No Repetition)</h3>
+      <div class="formula-box">nPr = n! / (n - r)!</div>
+      <p class="card-copy">
+        Permutations count ordered arrangements of <code>r</code> <strong>distinct</strong> elements selected from <code>n</code> symbols without repetition. For example, 2 distinct letters from <code>{A, B, C}</code> give <code>3P2 = 3! / 1! = 6</code> arrangements: <code>AB, BA, AC, CA, BC, CB</code>.
+      </p>
+    </article>
+
+    <article class="card">
+      <h3 class="card-title">Combinations (Unordered, No Repetition)</h3>
+      <div class="formula-box">nCr = n! / (r!(n - r)!)</div>
+      <p class="card-copy">
+        Combinations count subsets where order does <strong>not</strong> matter. Choosing 2 letters from <code>{A, B, C}</code> gives <code>3C2 = 3! / (2!1!) = 3</code> subsets: <code>{A, B}, {A, C}, {B, C}</code>. Because password characters are ordered and may repeat (<code>3^2 = 9</code>), <code>nCr</code> must not be used for password search space.
+      </p>
+    </article>
+  </div>
+</section>
+
+<!-- Equivalence Relations & Laws of Logic Section -->
+<section class="section-block" aria-labelledby="relations-logic-heading">
+  <h2 id="relations-logic-heading" class="section-heading">Equivalence Relations &amp; Laws of Logic</h2>
+  <div class="grid-2">
+    <article class="card">
+      <h3 class="card-title">Modular Congruence &amp; Equivalence Classes</h3>
+      <div class="formula-box">a &equiv; b (mod n) &hArr; n divides (a - b)</div>
+      <p class="card-copy" style="margin-bottom: 0.75rem;">
+        In the Caesar cipher, letters map to integers <code>0..25</code> under congruence modulo 26 (for instance, <code>28 &equiv; 2 (mod 26)</code> since <code>26 | (28 - 2)</code>). Congruence modulo 26 is an equivalence relation because it satisfies:
+      </p>
+      <ul style="margin: 0; padding-left: 1.25rem; color: var(--text-secondary); display: grid; gap: 0.4rem;">
+        <li><strong>Reflexive:</strong> <code>a &equiv; a (mod 26)</code> because <code>26</code> divides <code>a - a = 0</code>.</li>
+        <li><strong>Symmetric:</strong> If <code>a &equiv; b (mod 26)</code>, then <code>b &equiv; a (mod 26)</code> because <code>26 | (a - b)</code> implies <code>26 | (b - a)</code>.</li>
+        <li><strong>Transitive:</strong> If <code>a &equiv; b (mod 26)</code> and <code>b &equiv; c (mod 26)</code>, then <code>a &equiv; c (mod 26)</code> because <code>26</code> divides <code>(a - b) + (b - c) = a - c</code>.</li>
+      </ul>
+      <p class="form-hint" style="margin-top: 0.75rem;">
+        This partitions integers into 26 equivalence classes <code>[0], [1], &hellip;, [25]</code> representing letters <code>A</code> through <code>Z</code>.
+      </p>
+    </article>
+
+    <article class="card">
+      <h3 class="card-title">Laws of Logic in CryptX Decryption</h3>
+      <div class="formula-box">D = P &and; A &and; F</div>
+      <p class="card-copy" style="margin-bottom: 0.75rem;">
+        CryptX models successful decryption as a logical conjunction (<code>&and;</code>):
+      </p>
+      <ul style="margin: 0; padding-left: 1.25rem; color: var(--text-secondary); display: grid; gap: 0.4rem;">
+        <li><strong><code>P</code>:</strong> The supplied password derives the matching Argon2id key.</li>
+        <li><strong><code>A</code>:</strong> AES-GCM authentication tag verification succeeds over ciphertext and raw header AAD.</li>
+        <li><strong><code>F</code>:</strong> The <code>.cryptx</code> file format, magic bytes, version, and parameters are valid.</li>
+        <li><strong><code>D</code>:</strong> Decryption succeeds and original plaintext is returned.</li>
+      </ul>
+      <p class="card-copy" style="margin-top: 0.75rem;">
+        By De Morgan&rsquo;s law (<code>&not;(P &and; A &and; F) &equiv; &not;P &or; &not;A &or; &not;F</code>), if any condition is false (wrong password, modified payload, or malformed package), <code>D</code> evaluates to false and no plaintext is released.
+      </p>
+      <p class="form-hint" style="margin-top: 0.65rem;">
+        Note: This is a logical model of the application&rsquo;s validation workflow, not a mathematical proof of AES cryptographic security.
+      </p>
+    </article>
+  </div>
+</section>
 {% endblock %}
 
 {% block scripts %}
