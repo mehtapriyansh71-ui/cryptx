@@ -283,6 +283,24 @@
     });
   }
 
+  function clearPasswordInput(input) {
+    if (!input) {
+      return;
+    }
+    input.value = "";
+    input.type = "password";
+    var toggle = document.querySelector('[data-toggle-password="' + input.id + '"]');
+    if (toggle) {
+      toggle.setAttribute("aria-pressed", "false");
+      var labelText = toggle.querySelector(".toggle-text");
+      if (labelText) {
+        labelText.textContent = "Show";
+      }
+      var currentLabel = toggle.getAttribute("aria-label") || "Hide password";
+      toggle.setAttribute("aria-label", currentLabel.replace(/^Hide/i, "Show"));
+    }
+  }
+
   window.CryptX = {
     MAX_PLAINTEXT_BYTES: MAX_PLAINTEXT_BYTES,
     MAX_PACKAGE_BYTES: MAX_PACKAGE_BYTES,
@@ -295,6 +313,7 @@
     bindDropzone: bindDropzone,
     renderStatus: renderStatus,
     clearStatus: clearStatus,
+    clearPasswordInput: clearPasswordInput,
     parseDownloadFilename: parseDownloadFilename,
     triggerBlobDownload: triggerBlobDownload,
     extractApiError: extractApiError

@@ -269,10 +269,6 @@
         );
         CX.triggerBlobDownload(encryptedBlob, downloadName);
 
-        passwordInput.value = "";
-        confirmInput.value = "";
-        updatePasswordRules(false);
-
         CX.renderStatus(
           statusEls,
           "success",
@@ -291,6 +287,9 @@
           "Unable to reach the local CryptX encryption service. Verify the server is running."
         );
       } finally {
+        CX.clearPasswordInput(passwordInput);
+        CX.clearPasswordInput(confirmInput);
+        updatePasswordRules(false);
         setProcessingState(false);
       }
     });

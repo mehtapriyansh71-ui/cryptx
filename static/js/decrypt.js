@@ -220,8 +220,6 @@
         );
         CX.triggerBlobDownload(decryptedBlob, downloadName);
 
-        passwordInput.value = "";
-
         CX.renderStatus(
           statusEls,
           "success",
@@ -240,6 +238,7 @@
           "Unable to reach the local CryptX decryption service. Verify the server is running."
         );
       } finally {
+        CX.clearPasswordInput(passwordInput);
         setProcessingState(false);
       }
     });
