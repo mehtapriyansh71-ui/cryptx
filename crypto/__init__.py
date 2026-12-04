@@ -1,1 +1,77 @@
-"""CryptX cryptographic package (implemented in Phase 2)."""
+"""Public exports for the CryptX cryptographic engine."""
+
+from crypto.decryption import DecryptionResult, decrypt_package
+from crypto.encryption import encrypt_bytes, generate_nonce
+from crypto.file_format import (
+    CIPHER_NAME,
+    FORMAT_VERSION,
+    GCM_TAG_LENGTH,
+    MAGIC,
+    MAX_HEADER_BYTES,
+    MAX_PACKAGE_BYTES,
+    NONCE_LENGTH,
+    PREFIX_SIZE,
+    ParsedPackage,
+    build_header,
+    parse_package,
+    serialize_aad,
+    validate_header,
+)
+from crypto.key_derivation import (
+    APPROVED_KDF_PROFILE,
+    Argon2idProfile,
+    derive_key,
+    generate_salt,
+)
+from crypto.validators import (
+    DECRYPTION_FAILED_MESSAGE,
+    MAX_PASSWORD_BYTES,
+    MAX_PLAINTEXT_BYTES,
+    MIN_ENCRYPT_PASSWORD_CHARS,
+    CryptXError,
+    DecryptionFailedError,
+    FileTooLargeError,
+    InvalidPackageError,
+    InvalidPasswordError,
+    UnsupportedParametersError,
+    UnsupportedVersionError,
+    encrypted_download_filename,
+    sanitize_filename,
+)
+
+__all__ = [
+    "APPROVED_KDF_PROFILE",
+    "Argon2idProfile",
+    "CIPHER_NAME",
+    "CryptXError",
+    "DECRYPTION_FAILED_MESSAGE",
+    "DecryptionFailedError",
+    "DecryptionResult",
+    "FORMAT_VERSION",
+    "FileTooLargeError",
+    "GCM_TAG_LENGTH",
+    "InvalidPackageError",
+    "InvalidPasswordError",
+    "MAGIC",
+    "MAX_HEADER_BYTES",
+    "MAX_PACKAGE_BYTES",
+    "MAX_PASSWORD_BYTES",
+    "MAX_PLAINTEXT_BYTES",
+    "MIN_ENCRYPT_PASSWORD_CHARS",
+    "NONCE_LENGTH",
+    "PREFIX_SIZE",
+    "ParsedPackage",
+    "UnsupportedParametersError",
+    "UnsupportedVersionError",
+    "build_header",
+    "decrypt_package",
+    "derive_key",
+    "encrypt_bytes",
+    "encrypted_download_filename",
+    "generate_nonce",
+    "generate_salt",
+    "parse_package",
+    "sanitize_filename",
+    "serialize_aad",
+    "validate_header",
+]
