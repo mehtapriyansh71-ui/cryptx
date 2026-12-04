@@ -1,4 +1,4 @@
-/* Client-side file selection and password validation for /encrypt (Phase 3) */
+/* File selection, password validation, and /api/encrypt integration for /encrypt */
 
 (function () {
   "use strict";
@@ -22,6 +22,8 @@
 
     var passwordInput = document.getElementById("encrypt-password");
     var confirmInput = document.getElementById("encrypt-confirm-password");
+    var submitBtn = document.getElementById("encrypt-submit-btn");
+    var idleSubmitHtml = submitBtn.innerHTML;
 
     var ruleLenEl = document.getElementById("rule-length");
     var ruleLenBadge = document.getElementById("rule-length-badge");
@@ -40,6 +42,7 @@
     };
 
     var selectedFile = null;
+    var isSubmitting = false;
 
     function setRuleState(row, badge, state, label) {
       row.classList.remove("is-valid", "is-error");
@@ -98,6 +101,17 @@
       };
     }
 
+    function setProcessingState(busy) {
+      isSubmitting = busy;
+      submitBtn.disabled = busy;
+      submitBtn.setAttribute("aria-busy", String(busy));
+      if (busy) {
+        submitBtn.textContent = "Encrypting...";
+      } else {
+        submitBtn.innerHTML = idleSubmitHtml;
+      }
+    }
+
     function handleFileSelected(file) {
       selectedFile = file;
       fileNameEl.textContent = file.name;
@@ -143,8 +157,12 @@
       updatePasswordRules(false);
     });
 
-    form.addEventListener("submit", function (event) {
+    form.addEventListener("submit", async function (event) {
       event.preventDefault();
+      if (isSubmitting) {
+        return;
+      }
+
       var pwdState = updatePasswordRules(true);
 
       if (!selectedFile) {
@@ -212,16 +230,69 @@
         return;
       }
 
+      var formData = new FormData();
+      formData.append("file", selectedFile, selectedFile.name);
+      formData.append("password", passwordInput.value);
+
+      setProcessingState(true);
       CX.renderStatus(
         statusEls,
         "info",
-        "Backend Integration Pending (Phase 4)",
-        'Client-side validation passed for "' +
-          selectedFile.name +
-          '" (' +
-          CX.formatBytes(selectedFile.size) +
-          "). File encryption via POST /api/encrypt will be enabled in Phase 4."
+        "Encrypting File...",
+        "Deriving a 256-bit key with Argon2id and encrypting with AES-256-GCM."
       );
+
+      try {
+        var response = await fetch("/api/encrypt", {
+          method: "POST",
+          body: formData,
+          cache: "no-store"
+        });
+
+        var contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+        if (!response.ok || contentType.indexOf("application/json") !== -1) {
+          var apiErr = await CX.extractApiError(response);
+          CX.renderStatus(
+            statusEls,
+            "error",
+            "Encryption Failed (" + apiErr.code + ")",
+            apiErr.message
+          );
+          return;
+        }
+
+        var encryptedBlob = await response.blob();
+        var fallbackName = selectedFile.name + ".cryptx";
+        var downloadName = CX.parseDownloadFilename(
+          response.headers.get("Content-Disposition"),
+          fallbackName
+        );
+        CX.triggerBlobDownload(encryptedBlob, downloadName);
+
+        passwordInput.value = "";
+        confirmInput.value = "";
+        updatePasswordRules(false);
+
+        CX.renderStatus(
+          statusEls,
+          "success",
+          "Encryption Complete",
+          'Encrypted package "' +
+            downloadName +
+            '" (' +
+            CX.formatBytes(encryptedBlob.size) +
+            ") created and downloaded."
+        );
+      } catch (_err) {
+        CX.renderStatus(
+          statusEls,
+          "error",
+          "Connection Error",
+          "Unable to reach the local CryptX encryption service. Verify the server is running."
+        );
+      } finally {
+        setProcessingState(false);
+      }
     });
   });
 })();

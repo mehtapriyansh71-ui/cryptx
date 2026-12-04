@@ -1,4 +1,4 @@
-/* Client-side .cryptx validation and form handling for /decrypt (Phase 3) */
+/* Client-side .cryptx validation and /api/decrypt integration for /decrypt */
 
 (function () {
   "use strict";
@@ -21,6 +21,8 @@
     var fileExtEl = document.getElementById("decrypt-file-ext");
     var fileValidityEl = document.getElementById("decrypt-file-validity");
     var passwordInput = document.getElementById("decrypt-password");
+    var submitBtn = document.getElementById("decrypt-submit-btn");
+    var idleSubmitHtml = submitBtn.innerHTML;
 
     var statusEls = {
       box: document.getElementById("decrypt-status"),
@@ -30,6 +32,7 @@
     };
 
     var selectedFile = null;
+    var isSubmitting = false;
 
     function validatePackageFile(file) {
       var lowerName = (file.name || "").toLowerCase();
@@ -63,6 +66,17 @@
         badge: "Valid .cryptx extension",
         message: ""
       };
+    }
+
+    function setProcessingState(busy) {
+      isSubmitting = busy;
+      submitBtn.disabled = busy;
+      submitBtn.setAttribute("aria-busy", String(busy));
+      if (busy) {
+        submitBtn.textContent = "Decrypting...";
+      } else {
+        submitBtn.innerHTML = idleSubmitHtml;
+      }
     }
 
     function handleFileSelected(file) {
@@ -111,8 +125,11 @@
       passwordInput.classList.remove("is-invalid");
     });
 
-    form.addEventListener("submit", function (event) {
+    form.addEventListener("submit", async function (event) {
       event.preventDefault();
+      if (isSubmitting) {
+        return;
+      }
 
       if (!selectedFile) {
         CX.renderStatus(
@@ -163,16 +180,68 @@
       }
 
       passwordInput.classList.remove("is-invalid");
+
+      var formData = new FormData();
+      formData.append("file", selectedFile, selectedFile.name);
+      formData.append("password", password);
+
+      setProcessingState(true);
       CX.renderStatus(
         statusEls,
         "info",
-        "Backend Integration Pending (Phase 4)",
-        'Client-side validation passed for "' +
-          selectedFile.name +
-          '" (' +
-          CX.formatBytes(selectedFile.size) +
-          "). Authenticated decryption via POST /api/decrypt will be enabled in Phase 4."
+        "Verifying & Decrypting...",
+        "Validating package structure, deriving key with Argon2id, and checking AES-GCM authentication tag."
       );
+
+      try {
+        var response = await fetch("/api/decrypt", {
+          method: "POST",
+          body: formData,
+          cache: "no-store"
+        });
+
+        var contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+        if (!response.ok || contentType.indexOf("application/json") !== -1) {
+          var apiErr = await CX.extractApiError(response);
+          CX.renderStatus(
+            statusEls,
+            "error",
+            "Decryption Failed (" + apiErr.code + ")",
+            apiErr.message
+          );
+          return;
+        }
+
+        var decryptedBlob = await response.blob();
+        var fallbackName = selectedFile.name.replace(/\.cryptx$/i, "") || "decrypted-file";
+        var downloadName = CX.parseDownloadFilename(
+          response.headers.get("Content-Disposition"),
+          fallbackName
+        );
+        CX.triggerBlobDownload(decryptedBlob, downloadName);
+
+        passwordInput.value = "";
+
+        CX.renderStatus(
+          statusEls,
+          "success",
+          "Decryption & Integrity Verified",
+          'Authenticated and restored original file "' +
+            downloadName +
+            '" (' +
+            CX.formatBytes(decryptedBlob.size) +
+            ")."
+        );
+      } catch (_err) {
+        CX.renderStatus(
+          statusEls,
+          "error",
+          "Connection Error",
+          "Unable to reach the local CryptX decryption service. Verify the server is running."
+        );
+      } finally {
+        setProcessingState(false);
+      }
     });
   });
 })();

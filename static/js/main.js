@@ -203,6 +203,86 @@
     elements.message.textContent = "";
   }
 
+  function parseDownloadFilename(contentDisposition, fallback) {
+    var safeFallback = fallback || "download";
+    if (!contentDisposition || typeof contentDisposition !== "string") {
+      return safeFallback;
+    }
+
+    var utf8Match = contentDisposition.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        var decoded = decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ""));
+        var decodedBase = decoded.replace(/\\/g, "/").split("/").pop();
+        if (decodedBase) {
+          return decodedBase;
+        }
+      } catch (_err) {
+        // Ignore malformed percent encoding and fall back below.
+      }
+    }
+
+    var quotedMatch = contentDisposition.match(/filename\s*=\s*"([^"\r\n]+)"/i);
+    if (quotedMatch && quotedMatch[1]) {
+      var quotedBase = quotedMatch[1].replace(/\\/g, "/").split("/").pop();
+      if (quotedBase) {
+        return quotedBase;
+      }
+    }
+
+    var plainMatch = contentDisposition.match(/filename\s*=\s*([^;\r\n]+)/i);
+    if (plainMatch && plainMatch[1]) {
+      var plainBase = plainMatch[1].trim().replace(/^["']|["']$/g, "").replace(/\\/g, "/").split("/").pop();
+      if (plainBase) {
+        return plainBase;
+      }
+    }
+
+    return safeFallback;
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    var url = window.URL.createObjectURL(blob);
+    var anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(function () {
+      window.URL.revokeObjectURL(url);
+    }, 1500);
+  }
+
+  function extractApiError(response) {
+    var contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+    var fallback = {
+      code: "REQUEST_FAILED",
+      message: "Request failed with HTTP status " + response.status + "."
+    };
+
+    if (contentType.indexOf("application/json") === -1) {
+      return response.text().then(function () {
+        return fallback;
+      }).catch(function () {
+        return fallback;
+      });
+    }
+
+    return response.json().then(function (data) {
+      if (data && data.error && data.error.message) {
+        return {
+          code: data.error.code || fallback.code,
+          message: data.error.message
+        };
+      }
+      return fallback;
+    }).catch(function () {
+      return fallback;
+    });
+  }
+
   window.CryptX = {
     MAX_PLAINTEXT_BYTES: MAX_PLAINTEXT_BYTES,
     MAX_PACKAGE_BYTES: MAX_PACKAGE_BYTES,
@@ -214,7 +294,10 @@
     getFileExtension: getFileExtension,
     bindDropzone: bindDropzone,
     renderStatus: renderStatus,
-    clearStatus: clearStatus
+    clearStatus: clearStatus,
+    parseDownloadFilename: parseDownloadFilename,
+    triggerBlobDownload: triggerBlobDownload,
+    extractApiError: extractApiError
   };
 
   document.addEventListener("DOMContentLoaded", function () {
