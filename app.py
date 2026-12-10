@@ -18,6 +18,7 @@ from werkzeug.exceptions import BadRequest, HTTPException, MethodNotAllowed, Req
 
 from config import Config, env_sharing_settings
 from sharing import EmailTransport, init_sharing_identity, now_epoch
+from sharing.storage import StorageBackend
 from crypto import (
     CryptXError,
     FileTooLargeError,
@@ -115,6 +116,7 @@ def create_app(
     *,
     sharing_clock: Callable[[], float] = now_epoch,
     transport_override: EmailTransport | None = None,
+    storage_override: StorageBackend | None = None,
 ) -> Flask:
     """Create and configure the CryptX Flask application."""
     app = Flask(__name__)
@@ -127,6 +129,7 @@ def create_app(
         app,
         clock=sharing_clock,
         transport_override=transport_override,
+        storage_override=storage_override,
     )
 
     @app.after_request

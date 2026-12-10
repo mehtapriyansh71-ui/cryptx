@@ -79,6 +79,46 @@ class MailDeliveryError(CryptXError):
     default_message = "Unable to deliver verification email at this time. Please try again later."
 
 
+class StorageError(CryptXError):
+    """Raised when private encrypted storage encounters a filesystem or integrity failure."""
+
+    code = "STORAGE_ERROR"
+    status_code = 500
+    default_message = "Unable to process encrypted storage operation safely."
+
+
+class StorageConfigurationError(CryptXError):
+    """Raised when private encrypted storage root configuration is unsafe or invalid."""
+
+    code = "STORAGE_CONFIGURATION_ERROR"
+    status_code = 500
+    default_message = "Private encrypted storage path configuration is invalid."
+
+
+class InvalidStorageKeyError(CryptXError):
+    """Raised when a storage object identifier fails strict opaque key validation."""
+
+    code = "INVALID_STORAGE_KEY"
+    status_code = 400
+    default_message = "Invalid storage object identifier."
+
+
+class StoredObjectNotFoundError(CryptXError):
+    """Raised when a requested encrypted storage object or metadata record does not exist."""
+
+    code = "STORED_FILE_NOT_FOUND"
+    status_code = 404
+    default_message = "Requested encrypted file record was not found."
+
+
+class OwnershipError(CryptXError):
+    """Raised when a user attempts to access or modify a stored file they do not own."""
+
+    code = "FORBIDDEN"
+    status_code = 403
+    default_message = "You do not have permission to access this stored file."
+
+
 def contains_control_chars(value: str) -> bool:
     """Return True if value contains ASCII/Unicode control or formatting chars or line breaks."""
     for ch in value:

@@ -38,11 +38,13 @@ def mock_transport(fake_clock: FakeClock) -> MockEmailTransport:
 def sharing_app(tmp_path, fake_clock: FakeClock, mock_transport: MockEmailTransport):
     """Create a Flask app configured with an isolated temporary SQLite DB and mock mail."""
     db_path = tmp_path / "cryptx_sharing_test.db"
+    storage_dir = tmp_path / "cryptx_storage_test"
     app = create_app(
         test_config={
             "TESTING": True,
             "CRYPTX_ENV": "development",
             "DATABASE_PATH": str(db_path),
+            "STORAGE_PATH": str(storage_dir),
             "PUBLIC_BASE_URL": "https://share.cryptx.test",
             "SECRET_KEY": "stage7b-test-secret-key-at-least-thirty-two-bytes-long",
             "SESSION_COOKIE_SECURE": False,

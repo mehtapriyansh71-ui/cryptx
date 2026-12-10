@@ -14,7 +14,9 @@ from sharing.db import DatabaseManager
 from sharing.validators import (
     AuthenticationRequiredError,
     ChallengeError,
+    OwnershipError,
     RateLimitExceededError,
+    StoredObjectNotFoundError,
     epoch_to_utc_iso,
     normalize_email,
     normalize_verification_code,
@@ -90,6 +92,35 @@ class EmailOutboxEntry:
     created_at: str
     updated_at: str
     delivered_at: str | None
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    """Private encrypted file metadata record (never holds plaintext or passwords)."""
+
+    id: str
+    owner_id: str
+    original_filename: str
+    media_type: str | None
+    encrypted_storage_key: str
+    encrypted_file_size: int
+    original_file_size: int
+    created_at: str
+    updated_at: str
+    deleted_at: str | None
+    storage_status: str
+
+
+@dataclass(frozen=True)
+class RecoveredOutboxItem:
+    """Prepared outbox entry replacing a stale interrupted pending delivery."""
+
+    superseded_outbox_id: str
+    superseded_challenge_id: str | None
+    new_outbox: EmailOutboxEntry
+    new_challenge: EmailVerificationChallenge
+    raw_token: str
+    raw_code: str
 
 
 def generate_opaque_token() -> str:
@@ -992,3 +1023,374 @@ class IdentityRepository:
                 (now_iso, user_id),
             )
             return int(result.rowcount)
+
+    def prepare_interrupted_pending_recoveries(
+        self,
+        *,
+        pending_grace_seconds: int,
+        ttl_seconds: int,
+        max_attempts: int,
+        hmac_secret: bytes,
+    ) -> tuple[list[RecoveredOutboxItem], list[str]]:
+        """
+        Safely recover stale 'pending' email_outbox entries left by a mid-send process crash.
+
+        Never reads or resends obsolete unstored secrets. Marks the stale pending entry
+        'cancelled', invalidates any obsolete unconsumed challenge, creates a fresh hashed
+        challenge, and queues a new 'pending' email_outbox row. Returns
+        (prepared_new_items, cancelled_consumed_outbox_ids).
+        """
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        cutoff_iso = epoch_to_utc_iso(now_ts - float(pending_grace_seconds))
+        expires_iso = epoch_to_utc_iso(now_ts + float(ttl_seconds))
+
+        prepared_items: list[RecoveredOutboxItem] = []
+        cancelled_consumed_ids: list[str] = []
+
+        with self.db.connection() as read_conn:
+            stale_rows = read_conn.execute(
+                """
+                SELECT id FROM email_outbox
+                WHERE status = 'pending'
+                  AND updated_at <= ?
+                ORDER BY created_at ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+        for stale in stale_rows:
+            stale_outbox_id = str(stale["id"])
+            with self.db.transaction() as conn:
+                outbox_row = conn.execute(
+                    "SELECT * FROM email_outbox WHERE id = ?",
+                    (stale_outbox_id,),
+                ).fetchone()
+                if outbox_row is None or str(outbox_row["status"]) != "pending":
+                    continue
+                if str(outbox_row["updated_at"]) > cutoff_iso:
+                    continue
+
+                prior_challenge_id = (
+                    str(outbox_row["challenge_id"])
+                    if outbox_row["challenge_id"] is not None
+                    else None
+                )
+                purpose = "account_auth"
+                user_id: str | None = None
+                target_email = normalize_email(str(outbox_row["recipient_email"]))
+                already_consumed = False
+
+                if prior_challenge_id is not None:
+                    prior_c = conn.execute(
+                        "SELECT * FROM email_verification_challenges WHERE id = ?",
+                        (prior_challenge_id,),
+                    ).fetchone()
+                    if prior_c is not None:
+                        if prior_c["consumed_at"] is not None:
+                            already_consumed = True
+                        else:
+                            purpose = str(prior_c["purpose"])
+                            user_id = (
+                                str(prior_c["user_id"])
+                                if prior_c["user_id"] is not None
+                                else None
+                            )
+                            target_email = str(prior_c["target_email"])
+
+                if already_consumed:
+                    conn.execute(
+                        """
+                        UPDATE email_outbox
+                        SET status = 'cancelled',
+                            last_error = 'Challenge already consumed prior to recovery',
+                            next_retry_at = NULL,
+                            updated_at = ?
+                        WHERE id = ? AND status = 'pending'
+                        """,
+                        (now_iso, stale_outbox_id),
+                    )
+                    cancelled_consumed_ids.append(stale_outbox_id)
+                    continue
+
+                if prior_challenge_id is not None:
+                    conn.execute(
+                        """
+                        UPDATE email_verification_challenges
+                        SET invalidated_reason = 'interrupted_superseded'
+                        WHERE id = ?
+                          AND consumed_at IS NULL
+                          AND invalidated_reason IS NULL
+                        """,
+                        (prior_challenge_id,),
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'interrupted_superseded'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, target_email),
+                )
+
+                conn.execute(
+                    """
+                    UPDATE email_outbox
+                    SET status = 'cancelled',
+                        last_error = 'Superseded after process interruption recovery',
+                        next_retry_at = NULL,
+                        updated_at = ?
+                    WHERE id = ? AND status = 'pending'
+                    """,
+                    (now_iso, stale_outbox_id),
+                )
+
+                new_challenge_id = uuid.uuid4().hex
+                new_outbox_id = uuid.uuid4().hex
+                raw_token = generate_opaque_token()
+                raw_code = generate_verification_code()
+                token_hash = hash_opaque_token(raw_token)
+                code_hash = hash_verification_code(
+                    hmac_secret,
+                    challenge_id=new_challenge_id,
+                    purpose=purpose,
+                    target_email=target_email,
+                    code=raw_code,
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO email_verification_challenges (
+                        id, purpose, user_id, target_email, token_hash, code_hash,
+                        created_at, expires_at, attempts, max_attempts,
+                        consumed_at, invalidated_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL)
+                    """,
+                    (
+                        new_challenge_id,
+                        purpose,
+                        user_id,
+                        target_email,
+                        token_hash,
+                        code_hash,
+                        now_iso,
+                        expires_iso,
+                        max_attempts,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO email_outbox (
+                        id, challenge_id, email_type, recipient_email, subject,
+                        status, attempts, max_attempts, last_error, next_retry_at,
+                        transport_name, transport_message_id,
+                        created_at, updated_at, delivered_at
+                    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL)
+                    """,
+                    (
+                        new_outbox_id,
+                        new_challenge_id,
+                        str(outbox_row["email_type"]),
+                        target_email,
+                        str(outbox_row["subject"]),
+                        int(outbox_row["max_attempts"]),
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+
+                new_c_row = conn.execute(
+                    "SELECT * FROM email_verification_challenges WHERE id = ?",
+                    (new_challenge_id,),
+                ).fetchone()
+                new_o_row = conn.execute(
+                    "SELECT * FROM email_outbox WHERE id = ?",
+                    (new_outbox_id,),
+                ).fetchone()
+
+                prepared_items.append(
+                    RecoveredOutboxItem(
+                        superseded_outbox_id=stale_outbox_id,
+                        superseded_challenge_id=prior_challenge_id,
+                        new_outbox=_row_to_outbox(new_o_row),
+                        new_challenge=_row_to_challenge(new_c_row),
+                        raw_token=raw_token,
+                        raw_code=raw_code,
+                    )
+                )
+
+        return prepared_items, cancelled_consumed_ids
+
+
+def _row_to_stored_file(row: sqlite3.Row) -> StoredFile:
+    return StoredFile(
+        id=str(row["id"]),
+        owner_id=str(row["owner_id"]),
+        original_filename=str(row["original_filename"]),
+        media_type=str(row["media_type"]) if row["media_type"] is not None else None,
+        encrypted_storage_key=str(row["encrypted_storage_key"]),
+        encrypted_file_size=int(row["encrypted_file_size"]),
+        original_file_size=int(row["original_file_size"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        deleted_at=str(row["deleted_at"]) if row["deleted_at"] is not None else None,
+        storage_status=str(row["storage_status"]),
+    )
+
+
+class StoredFileRepository:
+    """Parameterized persistence operations for private stored_files metadata (Stage 7C)."""
+
+    def __init__(self, db: DatabaseManager, clock: Callable[[], float] = now_epoch) -> None:
+        self.db = db
+        self.clock = clock
+
+    def require_active_owner(self, owner_id: str) -> User:
+        """Verify owner_id refers to an existing, active, email-verified user."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (owner_id,)).fetchone()
+        if row is None or str(row["account_status"]) != "active" or not bool(row["email_verified"]):
+            raise AuthenticationRequiredError("An active verified account is required.")
+        return _row_to_user(row)
+
+    def insert_stored_file(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+        original_filename: str,
+        media_type: str | None,
+        encrypted_storage_key: str,
+        encrypted_file_size: int,
+        original_file_size: int,
+    ) -> StoredFile:
+        """Persist encrypted package metadata inside an explicit IMMEDIATE transaction."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO stored_files (
+                    id, owner_id, original_filename, media_type,
+                    encrypted_storage_key, encrypted_file_size, original_file_size,
+                    created_at, updated_at, deleted_at, storage_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active')
+                """,
+                (
+                    file_id,
+                    owner_id,
+                    original_filename,
+                    media_type,
+                    encrypted_storage_key,
+                    encrypted_file_size,
+                    original_file_size,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM stored_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+        return _row_to_stored_file(row)
+
+    def get_stored_file(self, file_id: str) -> StoredFile | None:
+        """Fetch stored_file record by primary ID regardless of owner (internal use only)."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        return _row_to_stored_file(row) if row is not None else None
+
+    def require_owned_active_file(self, file_id: str, owner_id: str) -> StoredFile:
+        """Fetch an active file strictly verifying ownership before returning metadata."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        if row is None or str(row["storage_status"]) != "active" or row["deleted_at"] is not None:
+            raise StoredObjectNotFoundError()
+        if str(row["owner_id"]) != owner_id:
+            raise OwnershipError()
+        return _row_to_stored_file(row)
+
+    def list_owned_files(self, owner_id: str) -> list[StoredFile]:
+        """Return active encrypted file records owned by owner_id ordered newest first."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM stored_files
+                WHERE owner_id = ?
+                  AND storage_status = 'active'
+                  AND deleted_at IS NULL
+                ORDER BY created_at DESC
+                """,
+                (owner_id,),
+            ).fetchall()
+        return [_row_to_stored_file(r) for r in rows]
+
+    def mark_file_deleting(self, file_id: str, owner_id: str) -> StoredFile:
+        """Transition an owned active file to 'deleting' prior to removing private storage."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if row is None or str(row["storage_status"]) == "deleted":
+                raise StoredObjectNotFoundError()
+            if str(row["owner_id"]) != owner_id:
+                raise OwnershipError()
+            conn.execute(
+                """
+                UPDATE stored_files
+                SET storage_status = 'deleting',
+                    updated_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (now_iso, file_id, owner_id),
+            )
+            updated = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        return _row_to_stored_file(updated)
+
+    def mark_file_deleted(self, file_id: str, owner_id: str) -> StoredFile:
+        """Finalize logical deletion after removing private encrypted storage object."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if row is None:
+                raise StoredObjectNotFoundError()
+            if str(row["owner_id"]) != owner_id:
+                raise OwnershipError()
+            conn.execute(
+                """
+                UPDATE stored_files
+                SET storage_status = 'deleted',
+                    deleted_at = COALESCE(deleted_at, ?),
+                    updated_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (now_iso, now_iso, file_id, owner_id),
+            )
+            updated = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        return _row_to_stored_file(updated)
+
+    def is_storage_key_referenced(self, storage_key: str) -> bool:
+        """Return True when storage_key is held by an active or deleting stored_files row."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT storage_status FROM stored_files
+                WHERE encrypted_storage_key = ?
+                """,
+                (storage_key,),
+            ).fetchone()
+        if row is None:
+            return False
+        return str(row["storage_status"]) in {"active", "deleting"}

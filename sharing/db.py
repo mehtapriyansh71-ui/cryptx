@@ -121,6 +121,39 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=2,
+        name="stage7c_private_stored_files",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS stored_files (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                original_filename TEXT NOT NULL,
+                media_type TEXT,
+                encrypted_storage_key TEXT NOT NULL UNIQUE,
+                encrypted_file_size INTEGER NOT NULL CHECK (encrypted_file_size >= 29),
+                original_file_size INTEGER NOT NULL CHECK (
+                    original_file_size >= 0 AND original_file_size <= 20971520
+                ),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                storage_status TEXT NOT NULL DEFAULT 'active' CHECK (
+                    storage_status IN ('active', 'deleting', 'deleted')
+                )
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_stored_files_owner_status
+            ON stored_files(owner_id, storage_status, created_at)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_stored_files_status_created
+            ON stored_files(storage_status, created_at)
+            """,
+        ),
+    ),
 )
 
 
