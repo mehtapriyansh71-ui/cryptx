@@ -154,6 +154,108 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        name="stage7d_invitations_grants_and_events",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS share_invitations (
+                id TEXT PRIMARY KEY,
+                file_id TEXT NOT NULL REFERENCES stored_files(id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                recipient_email TEXT NOT NULL,
+                share_token_hash TEXT NOT NULL UNIQUE,
+                invitation_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                    invitation_status IN ('pending', 'verified', 'revoked', 'expired', 'delivery_failed')
+                ),
+                allow_view INTEGER NOT NULL DEFAULT 1 CHECK (allow_view IN (0, 1)),
+                allow_download INTEGER NOT NULL DEFAULT 0 CHECK (allow_download IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT,
+                verified_at TEXT
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_share_recipient
+            ON share_invitations(file_id, recipient_email)
+            WHERE revoked_at IS NULL
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_share_inv_owner_created
+            ON share_invitations(owner_id, created_at)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_share_inv_file_id
+            ON share_invitations(file_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_share_inv_recipient
+            ON share_invitations(recipient_email, invitation_status)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS recipient_access_grants (
+                id TEXT PRIMARY KEY,
+                share_id TEXT NOT NULL REFERENCES share_invitations(id) ON DELETE CASCADE,
+                file_id TEXT NOT NULL REFERENCES stored_files(id) ON DELETE CASCADE,
+                recipient_email TEXT NOT NULL,
+                grant_token_hash TEXT NOT NULL UNIQUE,
+                auth_session_id TEXT REFERENCES user_sessions(id) ON DELETE CASCADE,
+                email_verified_at TEXT NOT NULL,
+                password_verified_at TEXT,
+                password_unlock_expires_at TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_grants_share_id
+            ON recipient_access_grants(share_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_grants_auth_session
+            ON recipient_access_grants(auth_session_id)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS access_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                share_id TEXT REFERENCES share_invitations(id) ON DELETE SET NULL,
+                file_id TEXT REFERENCES stored_files(id) ON DELETE SET NULL,
+                actor_email TEXT,
+                event_type TEXT NOT NULL,
+                outcome TEXT NOT NULL CHECK (outcome IN ('success', 'failure')),
+                reason_code TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_access_events_share_time
+            ON access_events(share_id, created_at)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_access_events_file_time
+            ON access_events(file_id, created_at)
+            """,
+            """
+            ALTER TABLE email_verification_challenges
+            ADD COLUMN share_id TEXT REFERENCES share_invitations(id) ON DELETE CASCADE
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_challenges_share_id
+            ON email_verification_challenges(share_id)
+            """,
+            """
+            ALTER TABLE email_outbox
+            ADD COLUMN share_id TEXT REFERENCES share_invitations(id) ON DELETE SET NULL
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_outbox_share_id
+            ON email_outbox(share_id)
+            """,
+        ),
+    ),
 )
 
 

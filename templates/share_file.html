@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+
+{% block title %}Secure Share — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">CryptX Secure Share · Access-Controlled Encrypted Storage</span>
+  <h1>Share an Encrypted Document</h1>
+  <p class="page-subtitle">
+    Encrypt a document up to 20 MiB into private <code>.cryptx</code> storage and invite specific email recipients with expiration and permission controls. This architecture uses server-side authenticated decryption and is not zero-knowledge end-to-end encryption.
+  </p>
+</div>
+
+<div class="workflow-layout">
+  <section class="form-panel" aria-labelledby="share-form-heading">
+    {% if not current_user or not current_user.email_verified %}
+    <div class="status-box is-warning" role="status">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+        <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Verified Sign-In Required</span>
+        <p class="status-message">
+          Sign in with a verified email address on <a href="{{ url_for('sharing.auth_page') }}">Account Sign-In</a> before uploading or sharing files.
+        </p>
+      </div>
+    </div>
+    {% endif %}
+
+    <h2 id="share-form-heading">1. Document &amp; Invitation Settings</h2>
+
+    <form id="share-create-form" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="share-file-input">Document to Encrypt &amp; Share (Max 20 MiB)</label>
+        <input type="file" id="share-file-input" name="file" class="input-control" required>
+        <p class="form-hint" id="share-file-summary">No file selected yet.</p>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="share-password-input">File Encryption Password (Min 12 characters)</label>
+        <div class="password-row">
+          <input
+            type="password"
+            id="share-password-input"
+            name="password"
+            class="input-control"
+            autocomplete="new-password"
+            required
+          >
+          <button type="button" class="toggle-visibility-btn" data-toggle-target="share-password-input">Show</button>
+        </div>
+        <p class="form-hint">
+          Share this file password through a separate channel. CryptX never sends file passwords in invitation emails or stores them.
+        </p>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="share-password-confirm">Confirm File Password</label>
+        <div class="password-row">
+          <input
+            type="password"
+            id="share-password-confirm"
+            class="input-control"
+            autocomplete="new-password"
+            required
+          >
+          <button type="button" class="toggle-visibility-btn" data-toggle-target="share-password-confirm">Show</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="share-recipients-input">Recipient Email Addresses</label>
+        <textarea
+          id="share-recipients-input"
+          name="recipients"
+          class="textarea-control"
+          placeholder="recipient1@example.com, recipient2@example.com"
+          required
+        ></textarea>
+        <p class="form-hint">Separate multiple recipients with commas or new lines. Each receives an independent 256-bit invitation token.</p>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="share-expiry-select">Invitation Expiration</label>
+        <select id="share-expiry-select" name="expiry_option" class="input-control">
+          <option value="1d">1 Day</option>
+          <option value="7d" selected>7 Days</option>
+          <option value="30d">30 Days</option>
+          <option value="custom">Custom UTC Date/Time (max {{ max_expiry_days }} days)</option>
+        </select>
+      </div>
+
+      <div class="form-group" id="share-custom-expiry-group" hidden>
+        <label class="form-label" for="share-custom-expiry-input">Custom Expiration (UTC ISO-8601)</label>
+        <input
+          type="text"
+          id="share-custom-expiry-input"
+          name="custom_expires_at"
+          class="input-control mono"
+          placeholder="2026-12-31T23:59:00Z"
+        >
+      </div>
+
+      <div class="form-group">
+        <span class="form-label">Recipient Permissions</span>
+        <div class="checkbox-grid">
+          <label class="rule-item">
+            <input type="checkbox" id="share-allow-view" name="allow_view" checked>
+            <span>Allow Viewing (Stage 7E viewer)</span>
+          </label>
+          <label class="rule-item">
+            <input type="checkbox" id="share-allow-download" name="allow_download">
+            <span>Allow Application Download (Stage 7E)</span>
+          </label>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary" id="share-submit-btn">
+        Encrypt, Store Privately &amp; Send Invitations
+      </button>
+    </form>
+
+    <div id="share-status-banner" class="status-box" role="status" aria-live="polite" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label" id="share-status-label">Status</span>
+        <p class="status-message" id="share-status-message"></p>
+      </div>
+    </div>
+
+    <div id="share-results-panel" hidden>
+      <hr class="section-divider">
+      <h2>Invitation Dispatch Summary</h2>
+      <p class="form-hint">
+        Links shown below are displayed once upon generation because SQLite stores only SHA-256 token digests.
+      </p>
+      <ul class="rule-list" id="share-results-list"></ul>
+    </div>
+  </section>
+
+  <aside class="side-panel" aria-label="Secure Share security model">
+    <div class="card">
+      <h2 class="card-title">Security Boundaries</h2>
+      <ul class="rule-list">
+        <li class="rule-item">
+          <span class="rule-badge">[KDF]</span>
+          <span>Encrypted into private storage with Argon2id + AES-256-GCM; original plaintext is never saved on disk.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[MAIL]</span>
+          <span>Public URL base: <code>{{ public_base_url }}</code> (mode: <code>{{ mail_mode }}</code>).</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[2-FACTOR]</span>
+          <span>Recipients must prove ownership of the invited email AND enter the separate file password.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[TRUST]</span>
+          <span>Server performs decryption after authorization; view-only mode cannot prevent screenshots or photos.</span>
+        </li>
+      </ul>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/share_file.js') }}"></script>
+{% endblock %}

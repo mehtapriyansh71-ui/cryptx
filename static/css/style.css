@@ -190,11 +190,12 @@ a:hover {
 .nav-link {
   display: inline-flex;
   align-items: center;
-  padding: 0.5rem 0.875rem;
+  padding: 0.45rem 0.75rem;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 0.9375rem;
+  font-size: 0.9rem;
   font-weight: 500;
+  white-space: nowrap;
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
@@ -985,7 +986,7 @@ a:hover {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
   .nav-toggle {
     display: inline-flex;
   }
@@ -1010,7 +1011,9 @@ a:hover {
   .nav-link {
     width: 100%;
   }
+}
 
+@media (max-width: 720px) {
   .hero-panel,
   .form-panel,
   .card {

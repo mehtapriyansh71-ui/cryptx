@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+
+{% block title %}Shared Document Access — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">CryptX Secure Share · Recipient Verification Gate</span>
+  <h1>Protected Document Access</h1>
+  <p class="page-subtitle">
+    Opening an invitation link alone does not unlock encrypted documents. Verify the invited email address and enter the separate file password provided by the sender.
+  </p>
+</div>
+
+{% if not access_state %}
+<section class="form-panel" aria-labelledby="unavailable-heading">
+  <h2 id="unavailable-heading">Invitation Unavailable</h2>
+  <div class="status-box is-error" role="alert">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Access Denied</span>
+      <p class="status-message">
+        {{ page_error or "This invitation link is unavailable, expired, or has been revoked." }}
+      </p>
+    </div>
+  </div>
+</section>
+{% else %}
+<div class="workflow-layout">
+  <section class="form-panel" aria-labelledby="recipient-flow-heading">
+    <h2 id="recipient-flow-heading">Invitation Status</h2>
+
+    <dl class="auth-meta-grid">
+      <div>
+        <dt>Document Name</dt>
+        <dd class="mono">{{ access_state.filename }}</dd>
+      </div>
+      <div>
+        <dt>Expires (UTC)</dt>
+        <dd class="mono">{{ access_state.expires_at }}</dd>
+      </div>
+      <div>
+        <dt>Permissions</dt>
+        <dd class="mono">
+          {% if access_state.allow_view %}View{% else %}No View{% endif %} ·
+          {% if access_state.allow_download %}Download{% else %}Download Disabled{% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Verification State</dt>
+        <dd class="mono" id="recipient-verify-state">
+          {% if access_state.password_unlocked %}
+            Email + File Password Verified
+          {% elif access_state.email_verified %}
+            Invited Email Verified
+          {% else %}
+            Pending Email Verification
+          {% endif %}
+        </dd>
+      </div>
+    </dl>
+
+    {% if not access_state.email_verified %}
+      <hr class="section-divider">
+      <h3>Step 1: Verify Invited Email Address</h3>
+
+      {% if access_state.account_matches_recipient %}
+      <div class="form-group">
+        <p class="form-hint">
+          Signed in as verified user <code>{{ access_state.signed_in_email }}</code>. Confirm below to bind your recipient access grant to this session.
+        </p>
+        <button type="button" class="btn btn-primary" id="verify-signed-in-btn">
+          Confirm Invited Account ({{ access_state.signed_in_email }})
+        </button>
+      </div>
+      {% elif access_state.signed_in_email %}
+      <div class="status-box is-warning" role="status">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+          <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+        </svg>
+        <div>
+          <span class="status-label">Account Mismatch</span>
+          <p class="status-message">
+            Your signed-in account (<code>{{ access_state.signed_in_email }}</code>) cannot accept an invitation meant for another recipient. Sign in with the invited email or sign out first.
+          </p>
+        </div>
+      </div>
+      {% else %}
+        {% if access_state.has_pending_challenge_token %}
+        <div class="form-group">
+          <p class="form-hint">A verification link challenge is staged in your browser session.</p>
+          <button type="button" class="btn btn-primary" id="confirm-staged-token-btn">
+            Confirm Verification Link
+          </button>
+        </div>
+        {% endif %}
+
+        <form id="recipient-request-form" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="recipient-email-input">Invited Email Address</label>
+            <input
+              type="email"
+              id="recipient-email-input"
+              class="input-control"
+              autocomplete="email"
+              maxlength="254"
+              placeholder="invited-recipient@example.com"
+              required
+            >
+          </div>
+          <button type="submit" class="btn btn-primary" id="recipient-request-btn">
+            Send One-Time Verification Code
+          </button>
+        </form>
+
+        <hr class="section-divider">
+
+        <form id="recipient-code-form" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="recipient-confirm-email">Invited Email</label>
+            <input
+              type="email"
+              id="recipient-confirm-email"
+              class="input-control"
+              autocomplete="email"
+              maxlength="254"
+              required
+            >
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="recipient-code-input">8-Character Confirmation Code</label>
+            <input
+              type="text"
+              id="recipient-code-input"
+              class="input-control mono"
+              autocomplete="one-time-code"
+              maxlength="32"
+              required
+            >
+          </div>
+          <button type="submit" class="btn btn-secondary" id="recipient-code-btn">
+            Verify Recipient Email
+          </button>
+        </form>
+      {% endif %}
+    {% else %}
+      <hr class="section-divider">
+      <h3>Step 2: Enter Original File Password</h3>
+      <p class="form-hint">
+        Enter the file encryption password received separately from the sender. Stage 7D verifies cryptographic authentication via <code>decrypt_package()</code>; viewing and downloading unlock in Stage 7E.
+      </p>
+
+      <form id="recipient-password-form" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="share-unlock-password">Original File Password</label>
+          <div class="password-row">
+            <input
+              type="password"
+              id="share-unlock-password"
+              class="input-control"
+              autocomplete="off"
+              required
+            >
+            <button type="button" class="toggle-visibility-btn" data-toggle-target="share-unlock-password">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary" id="share-unlock-btn">
+          Verify File Password
+        </button>
+      </form>
+    {% endif %}
+
+    <div id="share-access-banner" class="status-box" role="status" aria-live="polite" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label" id="share-access-label">Status</span>
+        <p class="status-message" id="share-access-message"></p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side-panel" aria-label="Recipient protection notices">
+    <div class="card">
+      <h2 class="card-title">Verification Controls</h2>
+      <ul class="rule-list">
+        <li class="rule-item">
+          <span class="rule-badge">[URL]</span>
+          <span>Bearer invitation tokens are exchanged for scoped server-side context and stripped from URLs.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[BIND]</span>
+          <span>Verification challenges bind strictly to this invitation and the exact invited email address.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[AUTH]</span>
+          <span>Neither file passwords nor plaintext bytes are persisted or returned at this stage.</span>
+        </li>
+      </ul>
+    </div>
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/share_access.js') }}"></script>
+{% endblock %}

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import re
 import time
 import unicodedata
+from typing import Iterable
 from urllib.parse import urlparse
 
 from crypto.validators import CryptXError
@@ -119,6 +120,38 @@ class OwnershipError(CryptXError):
     default_message = "You do not have permission to access this stored file."
 
 
+class DuplicateInvitationError(CryptXError):
+    """Raised when duplicate or conflicting recipient invitations are submitted."""
+
+    code = "DUPLICATE_INVITATION"
+    status_code = 409
+    default_message = "An active invitation already exists for one or more recipients."
+
+
+class InvitationUnavailableError(CryptXError):
+    """Raised when an invitation token/link is unknown, expired, revoked, or inactive."""
+
+    code = "INVITATION_UNAVAILABLE"
+    status_code = 404
+    default_message = "This invitation link is unavailable, expired, or has been revoked."
+
+
+class AccessDeniedError(CryptXError):
+    """Raised when recipient authorization, permission, or email match checks fail."""
+
+    code = "ACCESS_DENIED"
+    status_code = 403
+    default_message = "Access denied for this invitation."
+
+
+class PasswordVerificationRequiredError(CryptXError):
+    """Raised when password verification is required or expired for this share grant."""
+
+    code = "PASSWORD_VERIFICATION_REQUIRED"
+    status_code = 403
+    default_message = "Verify the original file password to unlock access."
+
+
 def contains_control_chars(value: str) -> bool:
     """Return True if value contains ASCII/Unicode control or formatting chars or line breaks."""
     for ch in value:
@@ -222,3 +255,105 @@ def utc_iso_to_epoch(timestamp_str: str) -> float:
 def utc_now_iso(clock=now_epoch) -> str:
     """Return current UTC time formatted cleanly using the provided clock."""
     return epoch_to_utc_iso(clock())
+
+
+def normalize_boolean_flag(value: object, *, field_name: str, default: bool = False) -> bool:
+    """Strictly parse boolean inputs from JSON or HTML form payloads."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in {0, 1}:
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    raise SharingValidationError(f"Invalid boolean value for {field_name}.")
+
+
+def parse_recipient_emails(
+    raw_recipients: str | Iterable[str] | None,
+    *,
+    max_recipients: int = 20,
+) -> list[str]:
+    """Parse, normalize, validate, and reject duplicate recipient addresses."""
+    if raw_recipients is None:
+        raise SharingValidationError("Enter at least one recipient email address.")
+
+    raw_items: list[str] = []
+    if isinstance(raw_recipients, str):
+        if contains_control_chars(raw_recipients.replace("\r\n", "\n").replace("\n", ",")):
+            raise SharingValidationError("Recipient input contains invalid control characters.")
+        normalized_sep = raw_recipients.replace("\r\n", "\n").replace(";", ",").replace("\n", ",")
+        for part in normalized_sep.split(","):
+            trimmed = part.strip()
+            if trimmed:
+                raw_items.append(trimmed)
+    else:
+        for entry in raw_recipients:
+            if not isinstance(entry, str):
+                raise SharingValidationError("Recipient email list must contain text addresses.")
+            trimmed = entry.strip()
+            if trimmed:
+                raw_items.append(trimmed)
+
+    if not raw_items:
+        raise SharingValidationError("Enter at least one recipient email address.")
+    if len(raw_items) > max_recipients:
+        raise SharingValidationError(f"A maximum of {max_recipients} recipients can be invited per request.")
+
+    normalized_list: list[str] = []
+    seen: set[str] = set()
+    for candidate in raw_items:
+        norm = normalize_email(candidate)
+        if norm in seen:
+            raise DuplicateInvitationError(
+                f"Duplicate recipient email detected: {norm}. Provide each address only once."
+            )
+        seen.add(norm)
+        normalized_list.append(norm)
+    return normalized_list
+
+
+def resolve_expiry_timestamp(
+    expiry_option: str | None,
+    *,
+    custom_expires_at: str | None = None,
+    max_expiry_days: int = 90,
+    clock=now_epoch,
+) -> str:
+    """Resolve and validate invitation expiration timestamp bounded by max_expiry_days."""
+    now_ts = float(clock())
+    max_ts = now_ts + float(max_expiry_days) * 86400.0
+    preset_days = {"1d": 1, "7d": 7, "30d": 30}
+
+    opt = (expiry_option or "7d").strip().lower()
+    if opt in preset_days:
+        days = preset_days[opt]
+        if days > max_expiry_days:
+            raise SharingValidationError(f"Expiration exceeds maximum allowed {max_expiry_days} days.")
+        return epoch_to_utc_iso(now_ts + float(days) * 86400.0)
+
+    if opt == "custom":
+        if not isinstance(custom_expires_at, str) or not custom_expires_at.strip() or contains_control_chars(custom_expires_at):
+            raise SharingValidationError("Provide a valid UTC or timezone-aware custom expiration date.")
+        raw_dt = custom_expires_at.strip()
+        try:
+            if raw_dt.endswith("Z"):
+                raw_dt = raw_dt[:-1] + "+00:00"
+            parsed = datetime.fromisoformat(raw_dt)
+        except ValueError as exc:
+            raise SharingValidationError("Invalid custom expiration date format.") from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        target_ts = parsed.astimezone(timezone.utc).timestamp()
+        if target_ts <= now_ts + 60.0:
+            raise SharingValidationError("Expiration must be at least 1 minute in the future.")
+        if target_ts > max_ts:
+            raise SharingValidationError(f"Custom expiration cannot exceed {max_expiry_days} days from now.")
+        return epoch_to_utc_iso(target_ts)
+
+    raise SharingValidationError("Unsupported expiration option. Choose 1d, 7d, 30d, or custom.")

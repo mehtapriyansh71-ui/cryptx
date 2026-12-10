@@ -12,8 +12,11 @@ import uuid
 
 from sharing.db import DatabaseManager
 from sharing.validators import (
+    AccessDeniedError,
     AuthenticationRequiredError,
     ChallengeError,
+    DuplicateInvitationError,
+    InvitationUnavailableError,
     OwnershipError,
     RateLimitExceededError,
     StoredObjectNotFoundError,
@@ -71,6 +74,7 @@ class EmailVerificationChallenge:
     max_attempts: int
     consumed_at: str | None
     invalidated_reason: str | None
+    share_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,7 @@ class EmailOutboxEntry:
     created_at: str
     updated_at: str
     delivered_at: str | None
+    share_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,9 +123,69 @@ class RecoveredOutboxItem:
     superseded_outbox_id: str
     superseded_challenge_id: str | None
     new_outbox: EmailOutboxEntry
-    new_challenge: EmailVerificationChallenge
+    new_challenge: EmailVerificationChallenge | None
     raw_token: str
-    raw_code: str
+    raw_code: str | None
+    email_type: str = "auth_verification"
+    share_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ShareInvitation:
+    """Per-recipient share invitation metadata (never exposes share_token_hash)."""
+
+    id: str
+    file_id: str
+    owner_id: str
+    recipient_email: str
+    invitation_status: str
+    allow_view: bool
+    allow_download: bool
+    created_at: str
+    updated_at: str
+    expires_at: str
+    revoked_at: str | None
+    verified_at: str | None
+
+
+@dataclass(frozen=True)
+class RecipientAccessGrant:
+    """Scoped recipient verification & short-lived password unlock state."""
+
+    id: str
+    share_id: str
+    file_id: str
+    recipient_email: str
+    auth_session_id: str | None
+    email_verified_at: str
+    password_verified_at: str | None
+    password_unlock_expires_at: str | None
+    created_at: str
+    expires_at: str
+    revoked_at: str | None
+
+
+@dataclass(frozen=True)
+class AccessEvent:
+    """Sanitized share and access audit trail entry (zero secrets)."""
+
+    id: int
+    share_id: str | None
+    file_id: str | None
+    actor_email: str | None
+    event_type: str
+    outcome: str
+    reason_code: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
+class CreatedShareInvite:
+    """Transient in-memory creation bundle carrying newly minted one-time token."""
+
+    invitation: ShareInvitation
+    outbox: EmailOutboxEntry
+    raw_token: str
 
 
 def generate_opaque_token() -> str:
@@ -144,9 +209,14 @@ def hash_verification_code(
     purpose: str,
     target_email: str,
     code: str,
+    *,
+    share_id: str | None = None,
 ) -> str:
-    """Bind a one-time code to its challenge, purpose, and normalized target email via HMAC."""
-    payload = f"code:{challenge_id}:{purpose}:{target_email}:{code}".encode("utf-8")
+    """Bind a one-time code to challenge, purpose, normalized email, and optional share_id."""
+    if share_id is None:
+        payload = f"code:{challenge_id}:{purpose}:{target_email}:{code}".encode("utf-8")
+    else:
+        payload = f"code:{challenge_id}:{purpose}:{target_email}:{share_id}:{code}".encode("utf-8")
     return hmac.new(hmac_secret, payload, hashlib.sha256).hexdigest()
 
 
@@ -183,6 +253,7 @@ def _row_to_session(row: sqlite3.Row) -> UserSession:
 
 
 def _row_to_challenge(row: sqlite3.Row) -> EmailVerificationChallenge:
+    row_keys = set(row.keys())
     return EmailVerificationChallenge(
         id=str(row["id"]),
         purpose=str(row["purpose"]),
@@ -196,10 +267,16 @@ def _row_to_challenge(row: sqlite3.Row) -> EmailVerificationChallenge:
         invalidated_reason=(
             str(row["invalidated_reason"]) if row["invalidated_reason"] is not None else None
         ),
+        share_id=(
+            str(row["share_id"])
+            if "share_id" in row_keys and row["share_id"] is not None
+            else None
+        ),
     )
 
 
 def _row_to_outbox(row: sqlite3.Row) -> EmailOutboxEntry:
+    row_keys = set(row.keys())
     return EmailOutboxEntry(
         id=str(row["id"]),
         challenge_id=str(row["challenge_id"]) if row["challenge_id"] is not None else None,
@@ -218,6 +295,11 @@ def _row_to_outbox(row: sqlite3.Row) -> EmailOutboxEntry:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         delivered_at=str(row["delivered_at"]) if row["delivered_at"] is not None else None,
+        share_id=(
+            str(row["share_id"])
+            if "share_id" in row_keys and row["share_id"] is not None
+            else None
+        ),
     )
 
 
@@ -281,6 +363,7 @@ class IdentityRepository:
         hmac_secret: bytes,
         rate_limit_scopes: Sequence[tuple[str, int, int]] = (),
         user_id: str | None = None,
+        share_id: str | None = None,
         outbox_max_attempts: int = 3,
     ) -> tuple[EmailVerificationChallenge, EmailOutboxEntry, str, str]:
         """Atomically enforce limits, create a hashed challenge, and enqueue an outbox entry."""
@@ -301,31 +384,47 @@ class IdentityRepository:
             purpose=purpose,
             target_email=normalized_email,
             code=raw_code,
+            share_id=share_id,
         )
 
         with self.db.transaction() as conn:
             if rate_limit_scopes:
                 self._enforce_rate_limits_in_tx(conn, rate_limit_scopes, now_ts)
 
-            conn.execute(
-                """
-                UPDATE email_verification_challenges
-                SET invalidated_reason = 'superseded'
-                WHERE purpose = ?
-                  AND target_email = ?
-                  AND consumed_at IS NULL
-                  AND invalidated_reason IS NULL
-                """,
-                (purpose, normalized_email),
-            )
+            if share_id is None:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id IS NULL
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, normalized_email),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id = ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, normalized_email, share_id),
+                )
 
             conn.execute(
                 """
                 INSERT INTO email_verification_challenges (
                     id, purpose, user_id, target_email, token_hash, code_hash,
                     created_at, expires_at, attempts, max_attempts,
-                    consumed_at, invalidated_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL)
+                    consumed_at, invalidated_reason, share_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?)
                 """,
                 (
                     challenge_id,
@@ -337,6 +436,7 @@ class IdentityRepository:
                     now_iso,
                     expires_iso,
                     max_attempts,
+                    share_id,
                 ),
             )
 
@@ -346,8 +446,8 @@ class IdentityRepository:
                     id, challenge_id, email_type, recipient_email, subject,
                     status, attempts, max_attempts, last_error, next_retry_at,
                     transport_name, transport_message_id,
-                    created_at, updated_at, delivered_at
-                ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL)
+                    created_at, updated_at, delivered_at, share_id
+                ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?)
                 """,
                 (
                     outbox_id,
@@ -358,6 +458,7 @@ class IdentityRepository:
                     outbox_max_attempts,
                     now_iso,
                     now_iso,
+                    share_id,
                 ),
             )
 
@@ -505,6 +606,11 @@ class IdentityRepository:
             prior_challenge_id = outbox_row["challenge_id"]
             purpose = "account_auth"
             user_id = None
+            share_id = (
+                str(outbox_row["share_id"])
+                if "share_id" in outbox_row.keys() and outbox_row["share_id"] is not None
+                else None
+            )
             target_email = normalize_email(str(outbox_row["recipient_email"]))
             if prior_challenge_id is not None:
                 prior_c = conn.execute(
@@ -525,6 +631,8 @@ class IdentityRepository:
                     purpose = str(prior_c["purpose"])
                     user_id = str(prior_c["user_id"]) if prior_c["user_id"] is not None else None
                     target_email = str(prior_c["target_email"])
+                    if "share_id" in prior_c.keys() and prior_c["share_id"] is not None:
+                        share_id = str(prior_c["share_id"])
 
             new_challenge_id = uuid.uuid4().hex
             raw_token = generate_opaque_token()
@@ -536,27 +644,43 @@ class IdentityRepository:
                 purpose=purpose,
                 target_email=target_email,
                 code=raw_code,
+                share_id=share_id,
             )
 
-            conn.execute(
-                """
-                UPDATE email_verification_challenges
-                SET invalidated_reason = 'superseded_on_retry'
-                WHERE purpose = ?
-                  AND target_email = ?
-                  AND consumed_at IS NULL
-                  AND invalidated_reason IS NULL
-                """,
-                (purpose, target_email),
-            )
+            if share_id is None:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded_on_retry'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id IS NULL
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, target_email),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded_on_retry'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id = ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, target_email, share_id),
+                )
 
             conn.execute(
                 """
                 INSERT INTO email_verification_challenges (
                     id, purpose, user_id, target_email, token_hash, code_hash,
                     created_at, expires_at, attempts, max_attempts,
-                    consumed_at, invalidated_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL)
+                    consumed_at, invalidated_reason, share_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?)
                 """,
                 (
                     new_challenge_id,
@@ -568,6 +692,7 @@ class IdentityRepository:
                     now_iso,
                     expires_iso,
                     max_attempts,
+                    share_id,
                 ),
             )
 
@@ -605,6 +730,8 @@ class IdentityRepository:
         *,
         purpose: str,
         raw_token: str,
+        share_id: str | None = None,
+        expected_email: str | None = None,
     ) -> EmailVerificationChallenge:
         """Atomically verify and consume a one-time link challenge token."""
         self.db.ensure_initialized()
@@ -620,8 +747,15 @@ class IdentityRepository:
             if row is None:
                 raise ChallengeError()
 
+            row_share_id = (
+                str(row["share_id"])
+                if "share_id" in row.keys() and row["share_id"] is not None
+                else None
+            )
             if (
                 str(row["purpose"]) != purpose
+                or row_share_id != share_id
+                or (expected_email is not None and str(row["target_email"]) != expected_email)
                 or row["consumed_at"] is not None
                 or row["invalidated_reason"] is not None
                 or int(row["attempts"]) >= int(row["max_attempts"])
@@ -642,18 +776,34 @@ class IdentityRepository:
             if result.rowcount != 1:
                 raise ChallengeError()
 
-            conn.execute(
-                """
-                UPDATE email_verification_challenges
-                SET invalidated_reason = 'superseded'
-                WHERE purpose = ?
-                  AND target_email = ?
-                  AND id != ?
-                  AND consumed_at IS NULL
-                  AND invalidated_reason IS NULL
-                """,
-                (purpose, row["target_email"], row["id"]),
-            )
+            if share_id is None:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id IS NULL
+                      AND id != ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, row["target_email"], row["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE email_verification_challenges
+                    SET invalidated_reason = 'superseded'
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id = ?
+                      AND id != ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    """,
+                    (purpose, row["target_email"], share_id, row["id"]),
+                )
 
             consumed = conn.execute(
                 "SELECT * FROM email_verification_challenges WHERE id = ?",
@@ -668,6 +818,7 @@ class IdentityRepository:
         target_email: str,
         raw_code: str,
         hmac_secret: bytes,
+        share_id: str | None = None,
     ) -> EmailVerificationChallenge:
         """Verify and consume the latest active challenge using an email-bound OTP code."""
         self.db.ensure_initialized()
@@ -680,19 +831,36 @@ class IdentityRepository:
         consumed_row: sqlite3.Row | None = None
 
         with self.db.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT *
-                FROM email_verification_challenges
-                WHERE purpose = ?
-                  AND target_email = ?
-                  AND consumed_at IS NULL
-                  AND invalidated_reason IS NULL
-                ORDER BY created_at DESC
-                LIMIT 1
-                """,
-                (purpose, normalized_email),
-            ).fetchone()
+            if share_id is None:
+                row = conn.execute(
+                    """
+                    SELECT *
+                    FROM email_verification_challenges
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id IS NULL
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (purpose, normalized_email),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT *
+                    FROM email_verification_challenges
+                    WHERE purpose = ?
+                      AND target_email = ?
+                      AND share_id = ?
+                      AND consumed_at IS NULL
+                      AND invalidated_reason IS NULL
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (purpose, normalized_email, share_id),
+                ).fetchone()
 
             if row is None:
                 rejected = True
@@ -721,6 +889,7 @@ class IdentityRepository:
                         purpose=purpose,
                         target_email=normalized_email,
                         code=code,
+                        share_id=share_id,
                     )
                     if hmac.compare_digest(candidate_hash, stored_code_hash):
                         result = conn.execute(
@@ -736,18 +905,34 @@ class IdentityRepository:
                         if result.rowcount != 1:
                             rejected = True
                         else:
-                            conn.execute(
-                                """
-                                UPDATE email_verification_challenges
-                                SET invalidated_reason = 'superseded'
-                                WHERE purpose = ?
-                                  AND target_email = ?
-                                  AND id != ?
-                                  AND consumed_at IS NULL
-                                  AND invalidated_reason IS NULL
-                                """,
-                                (purpose, normalized_email, row["id"]),
-                            )
+                            if share_id is None:
+                                conn.execute(
+                                    """
+                                    UPDATE email_verification_challenges
+                                    SET invalidated_reason = 'superseded'
+                                    WHERE purpose = ?
+                                      AND target_email = ?
+                                      AND share_id IS NULL
+                                      AND id != ?
+                                      AND consumed_at IS NULL
+                                      AND invalidated_reason IS NULL
+                                    """,
+                                    (purpose, normalized_email, row["id"]),
+                                )
+                            else:
+                                conn.execute(
+                                    """
+                                    UPDATE email_verification_challenges
+                                    SET invalidated_reason = 'superseded'
+                                    WHERE purpose = ?
+                                      AND target_email = ?
+                                      AND share_id = ?
+                                      AND id != ?
+                                      AND consumed_at IS NULL
+                                      AND invalidated_reason IS NULL
+                                    """,
+                                    (purpose, normalized_email, share_id, row["id"]),
+                                )
                             consumed_row = conn.execute(
                                 "SELECT * FROM email_verification_challenges WHERE id = ?",
                                 (row["id"],),
@@ -1077,9 +1262,154 @@ class IdentityRepository:
                     if outbox_row["challenge_id"] is not None
                     else None
                 )
+                row_keys = set(outbox_row.keys())
+                share_id = (
+                    str(outbox_row["share_id"])
+                    if "share_id" in row_keys and outbox_row["share_id"] is not None
+                    else None
+                )
+                email_type = str(outbox_row["email_type"])
+                target_email = normalize_email(str(outbox_row["recipient_email"]))
+
+                # Handle interrupted share_invitation delivery by rotating share_token_hash.
+                if email_type == "share_invitation":
+                    if share_id is None:
+                        conn.execute(
+                            """
+                            UPDATE email_outbox
+                            SET status = 'cancelled',
+                                last_error = 'Missing share reference during recovery',
+                                next_retry_at = NULL,
+                                updated_at = ?
+                            WHERE id = ? AND status = 'pending'
+                            """,
+                            (now_iso, stale_outbox_id),
+                        )
+                        cancelled_consumed_ids.append(stale_outbox_id)
+                        continue
+
+                    inv_row = conn.execute(
+                        """
+                        SELECT si.*, sf.storage_status, sf.deleted_at
+                        FROM share_invitations si
+                        JOIN stored_files sf ON sf.id = si.file_id
+                        WHERE si.id = ?
+                        """,
+                        (share_id,),
+                    ).fetchone()
+                    inv_inactive = (
+                        inv_row is None
+                        or inv_row["revoked_at"] is not None
+                        or str(inv_row["invitation_status"]) == "revoked"
+                        or str(inv_row["storage_status"]) != "active"
+                        or inv_row["deleted_at"] is not None
+                        or now_ts >= utc_iso_to_epoch(str(inv_row["expires_at"]))
+                    )
+                    if inv_inactive:
+                        conn.execute(
+                            """
+                            UPDATE email_outbox
+                            SET status = 'cancelled',
+                                last_error = 'Invitation inactive, revoked, or expired prior to recovery',
+                                next_retry_at = NULL,
+                                updated_at = ?
+                            WHERE id = ? AND status = 'pending'
+                            """,
+                            (now_iso, stale_outbox_id),
+                        )
+                        cancelled_consumed_ids.append(stale_outbox_id)
+                        continue
+
+                    # Rotate invitation token hash so any unconfirmed previous email link stops working.
+                    new_invite_token = generate_opaque_token()
+                    new_token_hash = hash_opaque_token(new_invite_token)
+                    new_outbox_id = uuid.uuid4().hex
+                    conn.execute(
+                        """
+                        UPDATE share_invitations
+                        SET share_token_hash = ?,
+                            invitation_status = CASE
+                                WHEN invitation_status = 'delivery_failed' THEN 'pending'
+                                ELSE invitation_status
+                            END,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (new_token_hash, now_iso, share_id),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE email_verification_challenges
+                        SET invalidated_reason = 'interrupted_superseded'
+                        WHERE share_id = ?
+                          AND consumed_at IS NULL
+                          AND invalidated_reason IS NULL
+                        """,
+                        (share_id,),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE email_outbox
+                        SET status = 'cancelled',
+                            last_error = 'Superseded after process interruption recovery',
+                            next_retry_at = NULL,
+                            updated_at = ?
+                        WHERE id = ? AND status = 'pending'
+                        """,
+                        (now_iso, stale_outbox_id),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO email_outbox (
+                            id, challenge_id, email_type, recipient_email, subject,
+                            status, attempts, max_attempts, last_error, next_retry_at,
+                            transport_name, transport_message_id,
+                            created_at, updated_at, delivered_at, share_id
+                        ) VALUES (?, NULL, 'share_invitation', ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?)
+                        """,
+                        (
+                            new_outbox_id,
+                            str(inv_row["recipient_email"]),
+                            str(outbox_row["subject"]),
+                            int(outbox_row["max_attempts"]),
+                            now_iso,
+                            now_iso,
+                            share_id,
+                        ),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO access_events (
+                            share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                        ) VALUES (?, ?, ?, 'INVITATION_REISSUED_ON_RECOVERY', 'success', 'INTERRUPTED_PENDING_ROTATED', ?)
+                        """,
+                        (
+                            share_id,
+                            str(inv_row["file_id"]),
+                            str(inv_row["recipient_email"]),
+                            now_iso,
+                        ),
+                    )
+                    new_o_row = conn.execute(
+                        "SELECT * FROM email_outbox WHERE id = ?",
+                        (new_outbox_id,),
+                    ).fetchone()
+                    prepared_items.append(
+                        RecoveredOutboxItem(
+                            superseded_outbox_id=stale_outbox_id,
+                            superseded_challenge_id=None,
+                            new_outbox=_row_to_outbox(new_o_row),
+                            new_challenge=None,
+                            raw_token=new_invite_token,
+                            raw_code=None,
+                            email_type="share_invitation",
+                            share_id=share_id,
+                        )
+                    )
+                    continue
+
                 purpose = "account_auth"
                 user_id: str | None = None
-                target_email = normalize_email(str(outbox_row["recipient_email"]))
                 already_consumed = False
 
                 if prior_challenge_id is not None:
@@ -1098,6 +1428,8 @@ class IdentityRepository:
                                 else None
                             )
                             target_email = str(prior_c["target_email"])
+                            if "share_id" in prior_c.keys() and prior_c["share_id"] is not None:
+                                share_id = str(prior_c["share_id"])
 
                 if already_consumed:
                     conn.execute(
@@ -1126,17 +1458,32 @@ class IdentityRepository:
                         (prior_challenge_id,),
                     )
 
-                conn.execute(
-                    """
-                    UPDATE email_verification_challenges
-                    SET invalidated_reason = 'interrupted_superseded'
-                    WHERE purpose = ?
-                      AND target_email = ?
-                      AND consumed_at IS NULL
-                      AND invalidated_reason IS NULL
-                    """,
-                    (purpose, target_email),
-                )
+                if share_id is None:
+                    conn.execute(
+                        """
+                        UPDATE email_verification_challenges
+                        SET invalidated_reason = 'interrupted_superseded'
+                        WHERE purpose = ?
+                          AND target_email = ?
+                          AND share_id IS NULL
+                          AND consumed_at IS NULL
+                          AND invalidated_reason IS NULL
+                        """,
+                        (purpose, target_email),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE email_verification_challenges
+                        SET invalidated_reason = 'interrupted_superseded'
+                        WHERE purpose = ?
+                          AND target_email = ?
+                          AND share_id = ?
+                          AND consumed_at IS NULL
+                          AND invalidated_reason IS NULL
+                        """,
+                        (purpose, target_email, share_id),
+                    )
 
                 conn.execute(
                     """
@@ -1161,6 +1508,7 @@ class IdentityRepository:
                     purpose=purpose,
                     target_email=target_email,
                     code=raw_code,
+                    share_id=share_id,
                 )
 
                 conn.execute(
@@ -1168,8 +1516,8 @@ class IdentityRepository:
                     INSERT INTO email_verification_challenges (
                         id, purpose, user_id, target_email, token_hash, code_hash,
                         created_at, expires_at, attempts, max_attempts,
-                        consumed_at, invalidated_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL)
+                        consumed_at, invalidated_reason, share_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?)
                     """,
                     (
                         new_challenge_id,
@@ -1181,6 +1529,7 @@ class IdentityRepository:
                         now_iso,
                         expires_iso,
                         max_attempts,
+                        share_id,
                     ),
                 )
                 conn.execute(
@@ -1189,18 +1538,19 @@ class IdentityRepository:
                         id, challenge_id, email_type, recipient_email, subject,
                         status, attempts, max_attempts, last_error, next_retry_at,
                         transport_name, transport_message_id,
-                        created_at, updated_at, delivered_at
-                    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL)
+                        created_at, updated_at, delivered_at, share_id
+                    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?)
                     """,
                     (
                         new_outbox_id,
                         new_challenge_id,
-                        str(outbox_row["email_type"]),
+                        email_type,
                         target_email,
                         str(outbox_row["subject"]),
                         int(outbox_row["max_attempts"]),
                         now_iso,
                         now_iso,
+                        share_id,
                     ),
                 )
 
@@ -1221,6 +1571,8 @@ class IdentityRepository:
                         new_challenge=_row_to_challenge(new_c_row),
                         raw_token=raw_token,
                         raw_code=raw_code,
+                        email_type=email_type,
+                        share_id=share_id,
                     )
                 )
 
@@ -1394,3 +1746,819 @@ class StoredFileRepository:
         if row is None:
             return False
         return str(row["storage_status"]) in {"active", "deleting"}
+
+
+def _row_to_invitation(row: sqlite3.Row) -> ShareInvitation:
+    return ShareInvitation(
+        id=str(row["id"]),
+        file_id=str(row["file_id"]),
+        owner_id=str(row["owner_id"]),
+        recipient_email=str(row["recipient_email"]),
+        invitation_status=str(row["invitation_status"]),
+        allow_view=bool(row["allow_view"]),
+        allow_download=bool(row["allow_download"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        expires_at=str(row["expires_at"]),
+        revoked_at=str(row["revoked_at"]) if row["revoked_at"] is not None else None,
+        verified_at=str(row["verified_at"]) if row["verified_at"] is not None else None,
+    )
+
+
+def _row_to_grant(row: sqlite3.Row) -> RecipientAccessGrant:
+    return RecipientAccessGrant(
+        id=str(row["id"]),
+        share_id=str(row["share_id"]),
+        file_id=str(row["file_id"]),
+        recipient_email=str(row["recipient_email"]),
+        auth_session_id=str(row["auth_session_id"]) if row["auth_session_id"] is not None else None,
+        email_verified_at=str(row["email_verified_at"]),
+        password_verified_at=(
+            str(row["password_verified_at"]) if row["password_verified_at"] is not None else None
+        ),
+        password_unlock_expires_at=(
+            str(row["password_unlock_expires_at"])
+            if row["password_unlock_expires_at"] is not None
+            else None
+        ),
+        created_at=str(row["created_at"]),
+        expires_at=str(row["expires_at"]),
+        revoked_at=str(row["revoked_at"]) if row["revoked_at"] is not None else None,
+    )
+
+
+def _row_to_access_event(row: sqlite3.Row) -> AccessEvent:
+    return AccessEvent(
+        id=int(row["id"]),
+        share_id=str(row["share_id"]) if row["share_id"] is not None else None,
+        file_id=str(row["file_id"]) if row["file_id"] is not None else None,
+        actor_email=str(row["actor_email"]) if row["actor_email"] is not None else None,
+        event_type=str(row["event_type"]),
+        outcome=str(row["outcome"]),
+        reason_code=str(row["reason_code"]) if row["reason_code"] is not None else None,
+        created_at=str(row["created_at"]),
+    )
+
+
+class ShareRepository:
+    """Parameterized persistence operations for invitations, grants, and audit events."""
+
+    def __init__(self, db: DatabaseManager, clock: Callable[[], float] = now_epoch) -> None:
+        self.db = db
+        self.clock = clock
+
+    def record_access_event(
+        self,
+        *,
+        share_id: str | None,
+        file_id: str | None,
+        actor_email: str | None,
+        event_type: str,
+        outcome: str,
+        reason_code: str | None = None,
+    ) -> None:
+        """Append a sanitized access or audit event safely."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (share_id, file_id, actor_email, event_type, outcome, reason_code, now_iso),
+            )
+
+    def create_invitations_with_outbox(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+        recipient_emails: Sequence[str],
+        allow_view: bool,
+        allow_download: bool,
+        expires_at: str,
+        subject: str,
+        outbox_max_attempts: int = 3,
+    ) -> list[CreatedShareInvite]:
+        """Atomically create per-recipient hashed invitations and pending outbox items."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        created_bundles: list[tuple[str, str, str]] = []
+
+        with self.db.transaction() as conn:
+            owner_row = conn.execute(
+                "SELECT * FROM users WHERE id = ?",
+                (owner_id,),
+            ).fetchone()
+            if (
+                owner_row is None
+                or str(owner_row["account_status"]) != "active"
+                or not bool(owner_row["email_verified"])
+            ):
+                raise AuthenticationRequiredError("An active verified owner account is required.")
+            owner_email = str(owner_row["email"])
+
+            file_row = conn.execute(
+                "SELECT * FROM stored_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+            if (
+                file_row is None
+                or str(file_row["storage_status"]) != "active"
+                or file_row["deleted_at"] is not None
+            ):
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            for raw_recipient in recipient_emails:
+                recipient = normalize_email(raw_recipient)
+                existing = conn.execute(
+                    """
+                    SELECT id FROM share_invitations
+                    WHERE file_id = ?
+                      AND recipient_email = ?
+                      AND revoked_at IS NULL
+                    """,
+                    (file_id, recipient),
+                ).fetchone()
+                if existing is not None:
+                    raise DuplicateInvitationError(
+                        f"An active invitation already exists for {recipient} on this file."
+                    )
+
+                inv_id = uuid.uuid4().hex
+                outbox_id = uuid.uuid4().hex
+                raw_token = generate_opaque_token()
+                token_hash = hash_opaque_token(raw_token)
+
+                conn.execute(
+                    """
+                    INSERT INTO share_invitations (
+                        id, file_id, owner_id, recipient_email, share_token_hash,
+                        invitation_status, allow_view, allow_download,
+                        created_at, updated_at, expires_at, revoked_at, verified_at
+                    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, NULL, NULL)
+                    """,
+                    (
+                        inv_id,
+                        file_id,
+                        owner_id,
+                        recipient,
+                        token_hash,
+                        1 if allow_view else 0,
+                        1 if allow_download else 0,
+                        now_iso,
+                        now_iso,
+                        expires_at,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO email_outbox (
+                        id, challenge_id, email_type, recipient_email, subject,
+                        status, attempts, max_attempts, last_error, next_retry_at,
+                        transport_name, transport_message_id,
+                        created_at, updated_at, delivered_at, share_id
+                    ) VALUES (?, NULL, 'share_invitation', ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?)
+                    """,
+                    (
+                        outbox_id,
+                        recipient,
+                        subject,
+                        outbox_max_attempts,
+                        now_iso,
+                        now_iso,
+                        inv_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO access_events (
+                        share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                    ) VALUES (?, ?, ?, 'INVITATION_CREATED', 'success', NULL, ?)
+                    """,
+                    (inv_id, file_id, owner_email, now_iso),
+                )
+                created_bundles.append((inv_id, outbox_id, raw_token))
+
+            results: list[CreatedShareInvite] = []
+            for inv_id, outbox_id, raw_token in created_bundles:
+                inv_row = conn.execute(
+                    "SELECT * FROM share_invitations WHERE id = ?",
+                    (inv_id,),
+                ).fetchone()
+                out_row = conn.execute(
+                    "SELECT * FROM email_outbox WHERE id = ?",
+                    (outbox_id,),
+                ).fetchone()
+                results.append(
+                    CreatedShareInvite(
+                        invitation=_row_to_invitation(inv_row),
+                        outbox=_row_to_outbox(out_row),
+                        raw_token=raw_token,
+                    )
+                )
+            return results
+
+    def mark_invitation_delivery_failed(
+        self,
+        *,
+        invitation_id: str,
+        outbox_id: str,
+        file_id: str,
+        recipient_email: str,
+        transport_name: str,
+        error_summary: str,
+        retry_backoff_seconds: int = 60,
+    ) -> ShareInvitation:
+        """Persist failed outbox delivery and reflect delivery_failed honestly on invitation."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        safe_error = _sanitize_error_summary(error_summary)
+
+        with self.db.transaction() as conn:
+            out_row = conn.execute("SELECT * FROM email_outbox WHERE id = ?", (outbox_id,)).fetchone()
+            if out_row is not None:
+                attempts = int(out_row["attempts"]) + 1
+                next_retry_iso = (
+                    epoch_to_utc_iso(now_ts + float(retry_backoff_seconds))
+                    if attempts < int(out_row["max_attempts"])
+                    else None
+                )
+                conn.execute(
+                    """
+                    UPDATE email_outbox
+                    SET status = 'failed',
+                        attempts = ?,
+                        last_error = ?,
+                        next_retry_at = ?,
+                        transport_name = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (attempts, safe_error, next_retry_iso, transport_name, now_iso, outbox_id),
+                )
+
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET invitation_status = CASE
+                    WHEN revoked_at IS NULL AND invitation_status = 'pending' THEN 'delivery_failed'
+                    ELSE invitation_status
+                END,
+                updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'INVITATION_DELIVERY_FAILED', 'failure', ?, ?)
+                """,
+                (invitation_id, file_id, recipient_email, safe_error[:64], now_iso),
+            )
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (invitation_id,),
+            ).fetchone()
+        return _row_to_invitation(inv_row)
+
+    def mark_invitation_delivery_succeeded(
+        self,
+        *,
+        invitation_id: str,
+        outbox_id: str,
+        transport_name: str,
+        message_id: str | None,
+    ) -> ShareInvitation:
+        """Persist confirmed delivery in outbox and keep active invitation status consistent."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE email_outbox
+                SET status = 'delivered',
+                    attempts = attempts + 1,
+                    last_error = NULL,
+                    next_retry_at = NULL,
+                    transport_name = ?,
+                    transport_message_id = ?,
+                    updated_at = ?,
+                    delivered_at = ?
+                WHERE id = ?
+                """,
+                (transport_name, message_id, now_iso, now_iso, outbox_id),
+            )
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET invitation_status = CASE
+                    WHEN revoked_at IS NULL AND invitation_status = 'delivery_failed' THEN 'pending'
+                    ELSE invitation_status
+                END,
+                updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, invitation_id),
+            )
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (invitation_id,),
+            ).fetchone()
+        return _row_to_invitation(inv_row)
+
+    def reissue_invitation_with_outbox(
+        self,
+        *,
+        invitation_id: str,
+        file_id: str,
+        owner_id: str,
+        subject: str,
+        outbox_max_attempts: int = 3,
+    ) -> CreatedShareInvite:
+        """Rotate invitation token hash atomically, invalidate old grants/challenges, and queue mail."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        raw_token = generate_opaque_token()
+        token_hash = hash_opaque_token(raw_token)
+        outbox_id = uuid.uuid4().hex
+
+        with self.db.transaction() as conn:
+            file_row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if (
+                file_row is None
+                or str(file_row["storage_status"]) != "active"
+                or file_row["deleted_at"] is not None
+            ):
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ? AND file_id = ?",
+                (invitation_id, file_id),
+            ).fetchone()
+            if inv_row is None:
+                raise InvitationUnavailableError("Invitation record not found.")
+            if str(inv_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            if (
+                inv_row["revoked_at"] is not None
+                or str(inv_row["invitation_status"]) == "revoked"
+                or now_ts >= utc_iso_to_epoch(str(inv_row["expires_at"]))
+            ):
+                raise InvitationUnavailableError(
+                    "Revoked or expired invitations cannot be reissued; create a new invitation instead."
+                )
+
+            recipient = str(inv_row["recipient_email"])
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET share_token_hash = ?,
+                    invitation_status = CASE
+                        WHEN invitation_status = 'delivery_failed' THEN 'pending'
+                        ELSE invitation_status
+                    END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (token_hash, now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                UPDATE email_verification_challenges
+                SET invalidated_reason = 'superseded_on_reissue'
+                WHERE share_id = ?
+                  AND consumed_at IS NULL
+                  AND invalidated_reason IS NULL
+                """,
+                (invitation_id,),
+            )
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET revoked_at = ?
+                WHERE share_id = ? AND revoked_at IS NULL
+                """,
+                (now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                UPDATE email_outbox
+                SET status = 'cancelled',
+                    last_error = COALESCE(last_error, 'Superseded by invitation reissue'),
+                    next_retry_at = NULL,
+                    updated_at = ?
+                WHERE share_id = ?
+                  AND status IN ('pending', 'failed')
+                """,
+                (now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO email_outbox (
+                    id, challenge_id, email_type, recipient_email, subject,
+                    status, attempts, max_attempts, last_error, next_retry_at,
+                    transport_name, transport_message_id,
+                    created_at, updated_at, delivered_at, share_id
+                ) VALUES (?, NULL, 'share_invitation', ?, ?, 'pending', 0, ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?)
+                """,
+                (
+                    outbox_id,
+                    recipient,
+                    subject,
+                    outbox_max_attempts,
+                    now_iso,
+                    now_iso,
+                    invitation_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'INVITATION_REISSUED', 'success', NULL, ?)
+                """,
+                (invitation_id, file_id, recipient, now_iso),
+            )
+
+            updated_inv = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (invitation_id,),
+            ).fetchone()
+            new_outbox = conn.execute(
+                "SELECT * FROM email_outbox WHERE id = ?",
+                (outbox_id,),
+            ).fetchone()
+
+        return CreatedShareInvite(
+            invitation=_row_to_invitation(updated_inv),
+            outbox=_row_to_outbox(new_outbox),
+            raw_token=raw_token,
+        )
+
+    def revoke_recipient_invitation(
+        self,
+        *,
+        file_id: str,
+        invitation_id: str,
+        owner_id: str,
+    ) -> ShareInvitation:
+        """Revoke one recipient's invitation & active grants without affecting sibling grants."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            file_row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if file_row is None:
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ? AND file_id = ?",
+                (invitation_id, file_id),
+            ).fetchone()
+            if inv_row is None:
+                raise InvitationUnavailableError("Invitation record not found.")
+            if str(inv_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET revoked_at = COALESCE(revoked_at, ?),
+                    invitation_status = 'revoked',
+                    updated_at = ?
+                WHERE id = ? AND file_id = ?
+                """,
+                (now_iso, now_iso, invitation_id, file_id),
+            )
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET revoked_at = COALESCE(revoked_at, ?)
+                WHERE share_id = ? AND revoked_at IS NULL
+                """,
+                (now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                UPDATE email_verification_challenges
+                SET invalidated_reason = 'invitation_revoked'
+                WHERE share_id = ?
+                  AND consumed_at IS NULL
+                  AND invalidated_reason IS NULL
+                """,
+                (invitation_id,),
+            )
+            conn.execute(
+                """
+                UPDATE email_outbox
+                SET status = 'cancelled',
+                    last_error = 'Invitation revoked',
+                    next_retry_at = NULL,
+                    updated_at = ?
+                WHERE share_id = ? AND status IN ('pending', 'failed')
+                """,
+                (now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'INVITATION_REVOKED', 'success', NULL, ?)
+                """,
+                (invitation_id, file_id, str(inv_row["recipient_email"]), now_iso),
+            )
+            updated = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (invitation_id,),
+            ).fetchone()
+        return _row_to_invitation(updated)
+
+    def get_invitation_by_token(self, raw_token: str) -> ShareInvitation | None:
+        """Resolve an invitation strictly by hashing raw_token."""
+        self.db.ensure_initialized()
+        token_hash = hash_opaque_token(raw_token)
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM share_invitations WHERE share_token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+        return _row_to_invitation(row) if row is not None else None
+
+    def get_invitation_bundle(
+        self,
+        share_id: str,
+    ) -> tuple[ShareInvitation, StoredFile, User] | None:
+        """Load invitation alongside its stored_file and owner summary."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+
+        with self.db.transaction() as conn:
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (share_id,),
+            ).fetchone()
+            if inv_row is None:
+                return None
+
+            if (
+                inv_row["revoked_at"] is None
+                and str(inv_row["invitation_status"]) in {"pending", "verified"}
+                and now_ts >= utc_iso_to_epoch(str(inv_row["expires_at"]))
+            ):
+                conn.execute(
+                    """
+                    UPDATE share_invitations
+                    SET invitation_status = 'expired', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_iso, share_id),
+                )
+                inv_row = conn.execute(
+                    "SELECT * FROM share_invitations WHERE id = ?",
+                    (share_id,),
+                ).fetchone()
+
+            file_row = conn.execute(
+                "SELECT * FROM stored_files WHERE id = ?",
+                (inv_row["file_id"],),
+            ).fetchone()
+            owner_row = conn.execute(
+                "SELECT * FROM users WHERE id = ?",
+                (inv_row["owner_id"],),
+            ).fetchone()
+            if file_row is None or owner_row is None:
+                return None
+
+        return (
+            _row_to_invitation(inv_row),
+            _row_to_stored_file(file_row),
+            _row_to_user(owner_row),
+        )
+
+    def mark_verified_and_create_grant(
+        self,
+        *,
+        share_id: str,
+        file_id: str,
+        recipient_email: str,
+        auth_session_id: str | None,
+        grant_ttl_seconds: int,
+    ) -> tuple[ShareInvitation, RecipientAccessGrant, str]:
+        """Mark invitation verified and mint a scoped, expiring recipient_access_grants token."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        raw_grant_token = generate_opaque_token()
+        grant_hash = hash_opaque_token(raw_grant_token)
+        grant_id = uuid.uuid4().hex
+
+        with self.db.transaction() as conn:
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ? AND file_id = ?",
+                (share_id, file_id),
+            ).fetchone()
+            file_row = conn.execute(
+                "SELECT * FROM stored_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+            if (
+                inv_row is None
+                or file_row is None
+                or inv_row["revoked_at"] is not None
+                or str(inv_row["invitation_status"]) in {"revoked", "expired", "delivery_failed"}
+                or str(inv_row["recipient_email"]) != recipient_email
+                or str(file_row["storage_status"]) != "active"
+                or file_row["deleted_at"] is not None
+                or now_ts >= utc_iso_to_epoch(str(inv_row["expires_at"]))
+            ):
+                raise InvitationUnavailableError()
+
+            inv_exp_ts = utc_iso_to_epoch(str(inv_row["expires_at"]))
+            grant_exp_iso = epoch_to_utc_iso(min(now_ts + float(grant_ttl_seconds), inv_exp_ts))
+
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET invitation_status = 'verified',
+                    verified_at = COALESCE(verified_at, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, now_iso, share_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO recipient_access_grants (
+                    id, share_id, file_id, recipient_email, grant_token_hash,
+                    auth_session_id, email_verified_at,
+                    password_verified_at, password_unlock_expires_at,
+                    created_at, expires_at, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)
+                """,
+                (
+                    grant_id,
+                    share_id,
+                    file_id,
+                    recipient_email,
+                    grant_hash,
+                    auth_session_id,
+                    now_iso,
+                    now_iso,
+                    grant_exp_iso,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'RECIPIENT_EMAIL_VERIFIED', 'success', NULL, ?)
+                """,
+                (share_id, file_id, recipient_email, now_iso),
+            )
+            updated_inv = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (share_id,),
+            ).fetchone()
+            new_grant = conn.execute(
+                "SELECT * FROM recipient_access_grants WHERE id = ?",
+                (grant_id,),
+            ).fetchone()
+
+        return _row_to_invitation(updated_inv), _row_to_grant(new_grant), raw_grant_token
+
+    def resolve_recipient_grant(
+        self,
+        raw_grant_token: str,
+        *,
+        expected_share_id: str,
+    ) -> RecipientAccessGrant | None:
+        """Resolve an active recipient access grant scoped strictly to expected_share_id."""
+        self.db.ensure_initialized()
+        if not raw_grant_token:
+            return None
+
+        grant_hash = hash_opaque_token(raw_grant_token)
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM recipient_access_grants WHERE grant_token_hash = ?",
+                (grant_hash,),
+            ).fetchone()
+            if row is None or str(row["share_id"]) != expected_share_id:
+                return None
+            if row["revoked_at"] is not None:
+                return None
+            if now_ts >= utc_iso_to_epoch(str(row["expires_at"])):
+                conn.execute(
+                    "UPDATE recipient_access_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                    (now_iso, row["id"]),
+                )
+                return None
+        return _row_to_grant(row)
+
+    def mark_grant_password_verified(
+        self,
+        *,
+        grant_id: str,
+        share_id: str,
+        file_id: str,
+        recipient_email: str,
+        unlock_ttl_seconds: int,
+    ) -> RecipientAccessGrant:
+        """Record successful file-password verification with bounded short-lived unlock TTL."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+
+        with self.db.transaction() as conn:
+            grant_row = conn.execute(
+                "SELECT * FROM recipient_access_grants WHERE id = ? AND share_id = ?",
+                (grant_id, share_id),
+            ).fetchone()
+            inv_row = conn.execute(
+                "SELECT expires_at, revoked_at FROM share_invitations WHERE id = ?",
+                (share_id,),
+            ).fetchone()
+            if (
+                grant_row is None
+                or inv_row is None
+                or grant_row["revoked_at"] is not None
+                or inv_row["revoked_at"] is not None
+            ):
+                raise InvitationUnavailableError()
+
+            inv_exp = utc_iso_to_epoch(str(inv_row["expires_at"]))
+            grant_exp = utc_iso_to_epoch(str(grant_row["expires_at"]))
+            unlock_exp_ts = min(now_ts + float(unlock_ttl_seconds), inv_exp, grant_exp)
+            if unlock_exp_ts <= now_ts:
+                raise InvitationUnavailableError()
+
+            unlock_exp_iso = epoch_to_utc_iso(unlock_exp_ts)
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET password_verified_at = ?,
+                    password_unlock_expires_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, unlock_exp_iso, grant_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'RECIPIENT_PASSWORD_VERIFIED', 'success', NULL, ?)
+                """,
+                (share_id, file_id, recipient_email, now_iso),
+            )
+            updated = conn.execute(
+                "SELECT * FROM recipient_access_grants WHERE id = ?",
+                (grant_id,),
+            ).fetchone()
+        return _row_to_grant(updated)
+
+    def list_file_invitations(self, file_id: str, owner_id: str) -> list[ShareInvitation]:
+        """List recipient invitations for a stored file strictly owned by owner_id."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            file_row = conn.execute("SELECT owner_id FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if file_row is None:
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+            rows = conn.execute(
+                """
+                SELECT * FROM share_invitations
+                WHERE file_id = ? AND owner_id = ?
+                ORDER BY created_at DESC
+                """,
+                (file_id, owner_id),
+            ).fetchall()
+        return [_row_to_invitation(r) for r in rows]
+
+    def list_access_events(self, share_id: str) -> list[AccessEvent]:
+        """Fetch chronological sanitized audit events for a share invitation."""
+        self.db.ensure_initialized()
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM access_events WHERE share_id = ? ORDER BY id ASC",
+                (share_id,),
+            ).fetchall()
+        return [_row_to_access_event(r) for r in rows]
+

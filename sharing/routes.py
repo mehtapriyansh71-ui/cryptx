@@ -11,17 +11,35 @@ from flask import (
     g,
     jsonify,
     make_response,
+    redirect,
     render_template,
     request,
 )
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from crypto.validators import CryptXError
+from sharing.access_control import ShareService
 from sharing.auth import (
     AuthService,
     clear_session_cookie,
     set_session_cookie,
 )
-from sharing.validators import AuthenticationRequiredError
+from sharing.validators import (
+    AuthenticationRequiredError,
+    InvitationUnavailableError,
+    SharingValidationError,
+)
+
+
+RECIPIENT_CHAL_COOKIE = "cryptx_recv_chal"
+
+
+class _MissingShareFileError(CryptXError):
+    """Raised when POST /api/shares does not include an uploaded file."""
+
+    code = "NO_FILE"
+    status_code = 400
+    default_message = "No file was uploaded. Please select a file and try again."
 
 
 sharing_bp = Blueprint("sharing", __name__)
@@ -29,6 +47,14 @@ sharing_bp = Blueprint("sharing", __name__)
 
 def _auth_service() -> AuthService:
     return current_app.extensions["cryptx_auth"]
+
+
+def _share_service() -> ShareService:
+    return current_app.extensions["cryptx_share_service"]
+
+
+def _recv_chal_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(_auth_service().secret_key, salt="cryptx-recv-chal-v1")
 
 
 def _json_success(payload: dict[str, Any], status_code: int = 200) -> Response:
@@ -82,7 +108,7 @@ def _load_identity_before_request() -> None:
 
 @sharing_bp.after_app_request
 def _cleanup_invalid_session_cookie(response: Response) -> Response:
-    """Clear invalid cookies, set rotated cookies, and persist pending pre-auth CSRF."""
+    """Clear invalid cookies, set rotated cookies, and harden auth/sharing response headers."""
     auth_service = current_app.extensions.get("cryptx_auth")
     if getattr(g, "clear_invalid_session_cookie", False):
         clear_session_cookie(current_app, response)
@@ -92,10 +118,18 @@ def _cleanup_invalid_session_cookie(response: Response) -> Response:
     pending_preauth = getattr(g, "_pending_preauth_csrf_cookie", None)
     if pending_preauth and auth_service is not None:
         auth_service.attach_preauth_csrf_cookie(response, pending_preauth)
-    if request.path.startswith("/auth") or request.path.startswith("/api/auth/"):
+    if request.path.startswith(("/auth", "/api/auth/", "/share", "/api/share")):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers.add("Vary", "Cookie")
+        if not request.path.startswith("/api/") and response.mimetype == "text/html":
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self'; object-src 'none'; frame-ancestors 'none'; "
+                "base-uri 'self'; form-action 'self'"
+            )
     return response
 
 
@@ -103,6 +137,16 @@ def _cleanup_invalid_session_cookie(response: Response) -> Response:
 def _handle_sharing_error(exc: CryptXError):
     if request.path.startswith("/api/"):
         return _json_error(exc.code, exc.user_message, exc.status_code)
+    if request.path.startswith("/share"):
+        return (
+            render_template(
+                "share_access.html",
+                active_page="share_access",
+                page_error=exc.user_message,
+                access_state=None,
+            ),
+            exc.status_code,
+        )
     return (
         render_template(
             "auth.html",
@@ -317,3 +361,476 @@ def api_auth_logout() -> Response:
     clear_session_cookie(current_app, response)
     auth_service.attach_preauth_csrf_cookie(response, signed_cookie)
     return response
+
+
+# ---------------------------------------------------------------------------
+# Stage 7D — Share Creation, Invitations & Recipient Access
+# ---------------------------------------------------------------------------
+
+
+def _serialize_invitation_outcome(outcome) -> dict[str, Any]:
+    inv = outcome.invitation
+    if outcome.delivered:
+        delivery_status = "dev_outbox" if outcome.is_dev_mailbox else "delivered"
+    else:
+        delivery_status = "failed"
+    return {
+        "id": inv.id,
+        "recipient_email": inv.recipient_email,
+        "invitation_status": inv.invitation_status,
+        "delivery_status": delivery_status,
+        "error_code": outcome.error_code,
+        "allow_view": inv.allow_view,
+        "allow_download": inv.allow_download,
+        "expires_at": inv.expires_at,
+        "revoked_at": inv.revoked_at,
+        "verified_at": inv.verified_at,
+        "invitation_url": outcome.invitation_url,
+    }
+
+
+def _serialize_invitation_record(inv) -> dict[str, Any]:
+    return {
+        "id": inv.id,
+        "recipient_email": inv.recipient_email,
+        "invitation_status": inv.invitation_status,
+        "allow_view": inv.allow_view,
+        "allow_download": inv.allow_download,
+        "created_at": inv.created_at,
+        "expires_at": inv.expires_at,
+        "revoked_at": inv.revoked_at,
+        "verified_at": inv.verified_at,
+    }
+
+
+def _batch_response(batch, *, success_status: int) -> Response:
+    invitations_payload = [_serialize_invitation_outcome(item) for item in batch.outcomes]
+    file_payload = {
+        "id": batch.stored_file.id,
+        "original_filename": batch.stored_file.original_filename,
+        "original_file_size": batch.stored_file.original_file_size,
+        "encrypted_file_size": batch.stored_file.encrypted_file_size,
+        "created_at": batch.stored_file.created_at,
+    }
+    if batch.all_delivered:
+        return _json_success(
+            {
+                "file": file_payload,
+                "invitations": invitations_payload,
+            },
+            status_code=success_status,
+        )
+
+    err_code = batch.first_error_code or "EMAIL_DELIVERY_FAILED"
+    message = (
+        "Email delivery is not configured on this server. Invitations were recorded as delivery_failed and can be reissued once email is configured."
+        if err_code == "MAIL_NOT_CONFIGURED"
+        else "One or more invitation emails could not be confirmed delivered. Failed recipients are marked delivery_failed and can be safely reissued."
+    )
+    response = make_response(
+        jsonify(
+            {
+                "success": False,
+                "error": {
+                    "code": err_code,
+                    "message": message,
+                },
+                "file": file_payload,
+                "invitations": invitations_payload,
+            }
+        ),
+        503,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
+@sharing_bp.get("/share-file")
+def share_file_page() -> Response:
+    """Render the Stage 7D Secure Share creation & recipient invitation UI."""
+    auth_service = _auth_service()
+    auth_service.rotate_if_due()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    html = render_template(
+        "share_file.html",
+        active_page="share_file",
+        csrf_token=csrf_token,
+        public_base_url=current_app.config.get("PUBLIC_BASE_URL", "http://127.0.0.1:5000"),
+        max_expiry_days=int(current_app.config.get("MAX_SHARE_EXPIRY_DAYS", 90)),
+        mail_mode=current_app.extensions["cryptx_transport"].mode_name,
+    )
+    response = make_response(html, 200)
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.post("/api/shares")
+def api_shares_create() -> Response:
+    """Encrypt an uploaded file privately and send per-recipient Secure Share invitations."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to share files.")
+    auth_service.require_csrf()
+
+    uploaded = request.files.get("file")
+    if uploaded is None or not isinstance(uploaded.filename, str) or uploaded.filename == "":
+        if uploaded is not None:
+            uploaded.close()
+        raise _MissingShareFileError()
+
+    try:
+        password = request.form.get("password")
+        if not isinstance(password, str) or not password:
+            raise SharingValidationError("A file encryption password (at least 12 characters) is required.")
+
+        raw_recipients: Any = request.form.getlist("recipients")
+        if len(raw_recipients) <= 1:
+            raw_recipients = request.form.get("recipients")
+
+        batch = _share_service().create_share_from_upload(
+            stream=uploaded.stream,
+            filename=uploaded.filename,
+            media_type=uploaded.mimetype,
+            password=password,
+            raw_recipients=raw_recipients,
+            expiry_option=request.form.get("expiry_option", "7d"),
+            custom_expires_at=request.form.get("custom_expires_at"),
+            allow_view=request.form.get("allow_view", "true"),
+            allow_download=request.form.get("allow_download", "false"),
+            close_stream=False,
+        )
+    finally:
+        uploaded.close()
+
+    return _batch_response(batch, success_status=201)
+
+
+@sharing_bp.get("/api/shares/<file_id>/recipients")
+def api_share_list_recipients(file_id: str) -> Response:
+    """List recipient invitations for an owned file."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    owner = getattr(g, "current_user", None)
+    assert owner is not None
+    records = _share_service().share_repo.list_file_invitations(file_id=file_id, owner_id=owner.id)
+    return _json_success({"invitations": [_serialize_invitation_record(r) for r in records]})
+
+
+@sharing_bp.post("/api/shares/<file_id>/recipients")
+def api_share_add_recipients(file_id: str) -> Response:
+    """Invite additional recipient(s) to an existing owned encrypted file."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    payload = _extract_payload()
+    batch = _share_service().add_recipients_to_owned_file(
+        file_id=file_id,
+        raw_recipients=payload.get("recipients"),
+        expiry_option=payload.get("expiry_option", "7d"),
+        custom_expires_at=payload.get("custom_expires_at"),
+        allow_view=payload.get("allow_view", True),
+        allow_download=payload.get("allow_download", False),
+    )
+    return _batch_response(batch, success_status=201)
+
+
+@sharing_bp.post("/api/shares/<file_id>/recipients/<invitation_id>/reissue")
+def api_share_reissue_recipient(file_id: str, invitation_id: str) -> Response:
+    """Rotate invitation token and resend invitation email for one recipient."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    outcome = _share_service().reissue_recipient_invitation(
+        file_id=file_id,
+        invitation_id=invitation_id,
+    )
+    serialized = _serialize_invitation_outcome(outcome)
+    if outcome.delivered:
+        return _json_success({"invitation": serialized}, status_code=200)
+
+    err_code = outcome.error_code or "EMAIL_DELIVERY_FAILED"
+    response = make_response(
+        jsonify(
+            {
+                "success": False,
+                "error": {
+                    "code": err_code,
+                    "message": "Unable to confirm delivery of reissued invitation email.",
+                },
+                "invitation": serialized,
+            }
+        ),
+        503,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@sharing_bp.route(
+    "/api/shares/<file_id>/recipients/<invitation_id>/revoke",
+    methods=["POST"],
+)
+@sharing_bp.route(
+    "/api/shares/<file_id>/recipients/<invitation_id>",
+    methods=["DELETE"],
+)
+def api_share_revoke_recipient(file_id: str, invitation_id: str) -> Response:
+    """Revoke one recipient's invitation and grants without impacting other recipients."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    revoked = _share_service().revoke_recipient_invitation(
+        file_id=file_id,
+        invitation_id=invitation_id,
+    )
+    return _json_success({"invitation": _serialize_invitation_record(revoked)})
+
+
+@sharing_bp.get("/share/<raw_token>")
+def share_token_landing(raw_token: str) -> Response:
+    """
+    Exchange a raw invitation URL token for an HttpOnly context cookie and redirect
+    immediately to /share/access so the bearer secret leaves browser history and URL bar.
+    """
+    share_service = _share_service()
+    response = make_response(redirect("/share/access", code=302))
+    try:
+        inv = share_service.resolve_invitation_from_raw_token(raw_token)
+        share_service.set_share_context_cookie(response, inv.id)
+    except InvitationUnavailableError:
+        share_service.clear_share_context_cookie(response)
+        share_service.clear_recipient_grant_cookie(response)
+    response.delete_cookie(RECIPIENT_CHAL_COOKIE, path="/")
+    return response
+
+
+@sharing_bp.get("/share/verify-challenge")
+def share_verify_challenge_landing() -> Response:
+    """
+    Exchange recipient_verify URL token into a short-lived HttpOnly cookie and strip token
+    from the visible browser URL via fixed internal redirect.
+    """
+    raw_token = request.args.get("token", "").strip()
+    share_service = _share_service()
+    response = make_response(redirect("/share/access", code=302))
+    if raw_token and share_service.read_share_context_id() is not None:
+        signed_chal = _recv_chal_serializer().dumps({"t": raw_token})
+        response.set_cookie(
+            key=RECIPIENT_CHAL_COOKIE,
+            value=signed_chal,
+            max_age=300,
+            httponly=True,
+            samesite="Lax",
+            secure=share_service._cookie_secure(),
+            path="/",
+        )
+    return response
+
+
+def _build_recipient_access_state() -> tuple[dict[str, Any] | None, str | None]:
+    share_service = _share_service()
+    has_pending_chal = bool(request.cookies.get(RECIPIENT_CHAL_COOKIE, "").strip())
+    current_user = getattr(g, "current_user", None)
+    try:
+        ctx = share_service.evaluate_share_access(require_verified_grant=False)
+    except InvitationUnavailableError as exc:
+        return None, exc.user_message
+
+    account_matches_recipient = (
+        current_user is not None
+        and current_user.email_verified
+        and current_user.email == ctx.invitation.recipient_email
+    )
+    state = {
+        "available": True,
+        "filename": ctx.stored_file.original_filename,
+        "file_size": ctx.stored_file.original_file_size if ctx.email_verified else None,
+        "sender_email": ctx.owner.email if ctx.email_verified else None,
+        "expires_at": ctx.invitation.expires_at,
+        "allow_view": ctx.invitation.allow_view,
+        "allow_download": ctx.invitation.allow_download,
+        "email_verified": ctx.email_verified,
+        "password_unlocked": ctx.password_unlocked,
+        "unlock_expires_at": (
+            ctx.grant.password_unlock_expires_at if ctx.grant is not None else None
+        ),
+        "signed_in_email": current_user.email if current_user is not None else None,
+        "account_matches_recipient": account_matches_recipient,
+        "has_pending_challenge_token": has_pending_chal,
+    }
+    return state, None
+
+
+@sharing_bp.get("/share/access")
+def share_access_page() -> Response:
+    """Render tokenless recipient verification and file-password verification page."""
+    auth_service = _auth_service()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    access_state, page_error = _build_recipient_access_state()
+    html = render_template(
+        "share_access.html",
+        active_page="share_access",
+        csrf_token=csrf_token,
+        access_state=access_state,
+        page_error=page_error,
+        mail_mode=current_app.extensions["cryptx_transport"].mode_name,
+    )
+    response = make_response(html, 200 if access_state is not None else 404)
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.get("/api/share/access")
+def api_share_access_status() -> Response:
+    """Revalidate share context & grant server-side and return safe step status."""
+    auth_service = _auth_service()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    access_state, err_msg = _build_recipient_access_state()
+    if access_state is None:
+        return _json_error("INVITATION_UNAVAILABLE", err_msg or "Invitation unavailable.", 404)
+    response = _json_success({"share": access_state, "csrf_token": csrf_token})
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.post("/api/share/request-verification")
+def api_share_request_verification() -> Response:
+    """Request recipient_verify challenge without revealing invited recipient address."""
+    auth_service = _auth_service()
+    auth_service.require_csrf()
+    payload = _extract_payload()
+    raw_email = payload.get("email")
+
+    is_dev_mailbox, _matched = _share_service().request_recipient_verification(
+        raw_email=raw_email if isinstance(raw_email, str) else None
+    )
+    if is_dev_mailbox:
+        return _json_success(
+            {
+                "delivery_mode": "dev_outbox",
+                "message": (
+                    "If that matches the invited email address, a verification preview "
+                    "was written to the local development mailbox only."
+                ),
+            }
+        )
+    return _json_success(
+        {
+            "delivery_mode": "email",
+            "message": (
+                "If that matches the invited email address, a one-time verification "
+                "code and link have been sent."
+            ),
+        }
+    )
+
+
+@sharing_bp.post("/api/share/verify-email")
+def api_share_verify_email() -> Response:
+    """Confirm recipient_verify challenge token/code and bind recipient_access_grants cookie."""
+    auth_service = _auth_service()
+    auth_service.require_csrf()
+    payload = _extract_payload()
+
+    raw_token = payload.get("token")
+    if not (isinstance(raw_token, str) and raw_token.strip()):
+        cookie_chal = request.cookies.get(RECIPIENT_CHAL_COOKIE, "").strip()
+        if cookie_chal:
+            try:
+                loaded = _recv_chal_serializer().loads(cookie_chal, max_age=300)
+                if isinstance(loaded, dict) and isinstance(loaded.get("t"), str):
+                    raw_token = loaded["t"]
+            except (BadSignature, SignatureExpired):
+                raw_token = None
+
+    raw_email = payload.get("email")
+    raw_code = payload.get("code")
+
+    share_service = _share_service()
+    ctx, raw_grant_token = share_service.verify_recipient_challenge(
+        raw_token=raw_token if isinstance(raw_token, str) else None,
+        raw_email=raw_email if isinstance(raw_email, str) else None,
+        raw_code=raw_code if isinstance(raw_code, str) else None,
+    )
+
+    grant_ttl = int(current_app.config.get("RECIPIENT_GRANT_TTL_SECONDS", 3600))
+    response = _json_success(
+        {
+            "email_verified": True,
+            "filename": ctx.stored_file.original_filename,
+            "allow_view": ctx.invitation.allow_view,
+            "allow_download": ctx.invitation.allow_download,
+        }
+    )
+    share_service.set_recipient_grant_cookie(
+        response,
+        raw_grant_token,
+        max_age_seconds=grant_ttl,
+    )
+    response.delete_cookie(RECIPIENT_CHAL_COOKIE, path="/")
+    return response
+
+
+@sharing_bp.post("/api/share/verify-account")
+def api_share_verify_account() -> Response:
+    """Verify signed-in user identity matches invited recipient and bind grant cookie."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    share_service = _share_service()
+    ctx, raw_grant_token = share_service.verify_with_signed_in_account()
+    grant_ttl = int(current_app.config.get("RECIPIENT_GRANT_TTL_SECONDS", 3600))
+    response = _json_success(
+        {
+            "email_verified": True,
+            "filename": ctx.stored_file.original_filename,
+            "allow_view": ctx.invitation.allow_view,
+            "allow_download": ctx.invitation.allow_download,
+        }
+    )
+    share_service.set_recipient_grant_cookie(
+        response,
+        raw_grant_token,
+        max_age_seconds=grant_ttl,
+    )
+    return response
+
+
+@sharing_bp.post("/api/share/verify-password")
+def api_share_verify_password() -> Response:
+    """Authenticate original file password via decrypt_package() without returning plaintext."""
+    auth_service = _auth_service()
+    auth_service.require_csrf()
+    payload = _extract_payload()
+    raw_password = payload.get("password")
+
+    ctx = _share_service().verify_file_password(
+        password=raw_password if isinstance(raw_password, str) else None
+    )
+    assert ctx.grant is not None
+    return _json_success(
+        {
+            "password_verified": True,
+            "unlock_expires_at": ctx.grant.password_unlock_expires_at,
+            "filename": ctx.stored_file.original_filename,
+            "allow_view": ctx.invitation.allow_view,
+            "allow_download": ctx.invitation.allow_download,
+            "message": (
+                "File password verified via AES-256-GCM authentication. "
+                "Protected document viewing and downloading will be enabled in Stage 7E."
+            ),
+        }
+    )

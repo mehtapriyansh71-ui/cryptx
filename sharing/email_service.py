@@ -13,7 +13,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
 import uuid
 
-from sharing.models import EmailOutboxEntry, IdentityRepository
+from sharing.models import EmailOutboxEntry, IdentityRepository, ShareInvitation, ShareRepository
 from sharing.validators import (
     MailConfigurationError,
     MailDeliveryError,
@@ -337,6 +337,182 @@ class TransactionalEmailDispatcher:
             subject="CryptX — Verify your email address to sign in",
             text_body=body,
         )
+
+    @staticmethod
+    def build_recipient_verify_email(
+        *,
+        recipient_email: str,
+        safe_filename: str,
+        public_base_url: str,
+        raw_token: str,
+        raw_code: str,
+        ttl_seconds: int,
+    ) -> OutgoingEmail:
+        """Build a recipient_verify email bound strictly to a shared document invitation."""
+        ttl_minutes = max(1, ttl_seconds // 60)
+        safe_name = assert_no_header_injection(safe_filename, "filename")
+        verify_url = f"{public_base_url.rstrip('/')}/share/verify-challenge?token={raw_token}"
+        body = (
+            "CryptX Recipient Email Verification\n"
+            "===================================\n\n"
+            f"Confirm your email address to verify access to the shared document: {safe_name}\n\n"
+            f"Verification Link:\n{verify_url}\n\n"
+            f"One-Time Verification Code:\n{raw_code}\n\n"
+            f"This challenge expires in {ttl_minutes} minutes, is bound strictly to this invitation, "
+            "and can only be used once.\n"
+            "You will also need the separate file password provided out-of-band by the sender.\n"
+        )
+        return OutgoingEmail(
+            to_email=recipient_email,
+            subject=f"CryptX — Confirm your email to access {safe_name}",
+            text_body=body,
+        )
+
+    @staticmethod
+    def build_share_invitation_email(
+        *,
+        recipient_email: str,
+        sender_email: str,
+        safe_filename: str,
+        expires_at: str,
+        allow_view: bool,
+        allow_download: bool,
+        public_base_url: str,
+        raw_token: str,
+    ) -> OutgoingEmail:
+        """Build a Secure Share invitation email containing no file password."""
+        safe_sender = normalize_email(sender_email)
+        safe_name = assert_no_header_injection(safe_filename, "filename")
+        share_url = f"{public_base_url.rstrip('/')}/share/{raw_token}"
+        perms = []
+        if allow_view:
+            perms.append("View")
+        if allow_download:
+            perms.append("Download")
+        perm_summary = ", ".join(perms) if perms else "None"
+
+        body = (
+            "CryptX Secure Share Invitation\n"
+            "==============================\n\n"
+            f"Sender: {safe_sender}\n"
+            f"Document: {safe_name}\n"
+            f"Permissions Granted: {perm_summary}\n"
+            f"Expires (UTC): {expires_at}\n\n"
+            f"Private Invitation Link:\n{share_url}\n\n"
+            "Required Steps:\n"
+            "1. Open the private CryptX link above.\n"
+            "2. Verify your invited email address.\n"
+            "3. Obtain the separate file password directly from the sender over another channel.\n\n"
+            "SECURITY NOTICE: Treat this link as confidential and do not forward it to others.\n"
+        )
+        return OutgoingEmail(
+            to_email=recipient_email,
+            subject=f"CryptX Secure Share — {safe_sender} shared {safe_name}",
+            text_body=body,
+        )
+
+    def send_recipient_verification(
+        self,
+        *,
+        share_id: str,
+        target_email: str,
+        safe_filename: str,
+        public_base_url: str,
+        ttl_seconds: int,
+        max_attempts: int,
+        hmac_secret: bytes,
+        rate_limit_scopes: Sequence[tuple[str, int, int]] = (),
+    ) -> OutboxDispatchOutcome:
+        """Persist a recipient_verify challenge + pending outbox row, then send verification email."""
+        safe_name = assert_no_header_injection(safe_filename, "filename")
+        subject = f"CryptX — Confirm your email to access {safe_name}"
+        challenge, outbox, raw_token, raw_code = self.repo.create_challenge_with_outbox(
+            purpose="recipient_verify",
+            target_email=target_email,
+            email_type="recipient_verification",
+            subject=subject,
+            ttl_seconds=ttl_seconds,
+            max_attempts=max_attempts,
+            hmac_secret=hmac_secret,
+            rate_limit_scopes=rate_limit_scopes,
+            share_id=share_id,
+        )
+        email_msg = self.build_recipient_verify_email(
+            recipient_email=challenge.target_email,
+            safe_filename=safe_name,
+            public_base_url=public_base_url,
+            raw_token=raw_token,
+            raw_code=raw_code,
+            ttl_seconds=ttl_seconds,
+        )
+        return self._deliver_outbox_message(
+            outbox_id=outbox.id,
+            challenge_id=challenge.id,
+            email_msg=email_msg,
+        )
+
+    def dispatch_share_invitation(
+        self,
+        share_repo: ShareRepository,
+        *,
+        invitation: ShareInvitation,
+        outbox: EmailOutboxEntry,
+        sender_email: str,
+        safe_filename: str,
+        public_base_url: str,
+        raw_token: str,
+    ) -> tuple[ShareInvitation, bool, str | None, bool]:
+        """Deliver an already-committed invitation outbox item and record honest state."""
+        email_msg = self.build_share_invitation_email(
+            recipient_email=invitation.recipient_email,
+            sender_email=sender_email,
+            safe_filename=safe_filename,
+            expires_at=invitation.expires_at,
+            allow_view=invitation.allow_view,
+            allow_download=invitation.allow_download,
+            public_base_url=public_base_url,
+            raw_token=raw_token,
+        )
+        try:
+            result = self.transport.send(email_msg)
+        except MailConfigurationError as exc:
+            updated = share_repo.mark_invitation_delivery_failed(
+                invitation_id=invitation.id,
+                outbox_id=outbox.id,
+                file_id=invitation.file_id,
+                recipient_email=invitation.recipient_email,
+                transport_name=self.transport.mode_name,
+                error_summary=f"{exc.code}: transport not configured",
+            )
+            return updated, False, exc.code, False
+        except MailDeliveryError as exc:
+            updated = share_repo.mark_invitation_delivery_failed(
+                invitation_id=invitation.id,
+                outbox_id=outbox.id,
+                file_id=invitation.file_id,
+                recipient_email=invitation.recipient_email,
+                transport_name=self.transport.mode_name,
+                error_summary=exc.user_message,
+            )
+            return updated, False, exc.code, False
+        except Exception as exc:
+            updated = share_repo.mark_invitation_delivery_failed(
+                invitation_id=invitation.id,
+                outbox_id=outbox.id,
+                file_id=invitation.file_id,
+                recipient_email=invitation.recipient_email,
+                transport_name=self.transport.mode_name,
+                error_summary=type(exc).__name__,
+            )
+            return updated, False, "EMAIL_DELIVERY_FAILED", False
+
+        updated = share_repo.mark_invitation_delivery_succeeded(
+            invitation_id=invitation.id,
+            outbox_id=outbox.id,
+            transport_name=result.transport_name,
+            message_id=result.message_id,
+        )
+        return updated, True, None, result.is_dev_mailbox
 
     def send_auth_verification(
         self,

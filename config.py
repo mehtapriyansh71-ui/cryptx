@@ -100,6 +100,11 @@ def env_sharing_settings() -> dict[str, Any]:
         "AUTH_RATE_LIMIT_MAX": _env_int("CRYPTX_AUTH_RATE_LIMIT_MAX", 5, minimum=1),
         "AUTH_RATE_LIMIT_WINDOW_SECONDS": _env_int("CRYPTX_AUTH_RATE_LIMIT_WINDOW_SECONDS", 900, minimum=1),
         "AUTH_IP_RATE_LIMIT_MAX": _env_int("CRYPTX_AUTH_IP_RATE_LIMIT_MAX", 20, minimum=1),
+        "MAX_SHARE_EXPIRY_DAYS": _env_int("CRYPTX_MAX_SHARE_EXPIRY_DAYS", 90, minimum=1),
+        "RECIPIENT_GRANT_TTL_SECONDS": _env_int("CRYPTX_RECIPIENT_GRANT_TTL_SECONDS", 3600, minimum=1),
+        "SHARE_UNLOCK_TTL_SECONDS": _env_int("CRYPTX_SHARE_UNLOCK_TTL_SECONDS", 900, minimum=1),
+        "SHARE_RATE_LIMIT_MAX": _env_int("CRYPTX_SHARE_RATE_LIMIT_MAX", 20, minimum=1),
+        "MAX_RECIPIENTS_PER_SHARE": _env_int("CRYPTX_MAX_RECIPIENTS_PER_SHARE", 20, minimum=1),
         "MAIL_TRANSPORT": os.environ.get("CRYPTX_MAIL_TRANSPORT", "").strip().lower(),
         "SMTP_HOST": os.environ.get("SMTP_HOST", "").strip(),
         "SMTP_PORT": _env_int("SMTP_PORT", 587, minimum=1),
@@ -155,6 +160,11 @@ class Config:
     AUTH_RATE_LIMIT_MAX = 5
     AUTH_RATE_LIMIT_WINDOW_SECONDS = 900
     AUTH_IP_RATE_LIMIT_MAX = 20
+    MAX_SHARE_EXPIRY_DAYS = 90
+    RECIPIENT_GRANT_TTL_SECONDS = 3600
+    SHARE_UNLOCK_TTL_SECONDS = 900
+    SHARE_RATE_LIMIT_MAX = 20
+    MAX_RECIPIENTS_PER_SHARE = 20
     MAIL_TRANSPORT = ""
     SMTP_HOST = ""
     SMTP_PORT = 587

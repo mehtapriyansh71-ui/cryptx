@@ -10,7 +10,7 @@ from sharing.email_service import (
     EmailTransport,
     TransactionalEmailDispatcher,
 )
-from sharing.models import IdentityRepository, StoredFileRepository
+from sharing.models import IdentityRepository, ShareRepository, StoredFileRepository
 from sharing.storage import StorageBackend
 from sharing.validators import MailConfigurationError, MailDeliveryError, now_epoch
 
@@ -133,6 +133,7 @@ def recover_interrupted_outbox(
     4. Dispatch the newly constructed in-memory email cleanly through transport.
     """
     repo = IdentityRepository(db, clock=clock)
+    share_repo = ShareRepository(db, clock=clock)
     dispatcher = TransactionalEmailDispatcher(repo, transport)
 
     prepared_items, cancelled_consumed = repo.prepare_interrupted_pending_recoveries(
@@ -154,13 +155,47 @@ def recover_interrupted_outbox(
             superseded_challenge_ids.append(item.superseded_challenge_id)
         queued_new_ids.append(item.new_outbox.id)
 
-        email_msg = dispatcher._build_auth_email(
-            recipient_email=item.new_challenge.target_email,
-            public_base_url=public_base_url,
-            raw_token=item.raw_token,
-            raw_code=item.raw_code,
-            ttl_seconds=ttl_seconds,
-        )
+        if item.email_type == "share_invitation" and item.share_id is not None:
+            bundle = share_repo.get_invitation_bundle(item.share_id)
+            if bundle is None:
+                continue
+            inv, stored_file, owner = bundle
+            _updated, ok, _err, _dev = dispatcher.dispatch_share_invitation(
+                share_repo,
+                invitation=inv,
+                outbox=item.new_outbox,
+                sender_email=owner.email,
+                safe_filename=stored_file.original_filename,
+                public_base_url=public_base_url,
+                raw_token=item.raw_token,
+            )
+            if ok:
+                delivered_new_ids.append(item.new_outbox.id)
+            else:
+                failed_new_ids.append(item.new_outbox.id)
+            continue
+
+        assert item.new_challenge is not None
+        assert item.raw_code is not None
+        if item.email_type == "recipient_verification" and item.share_id is not None:
+            bundle = share_repo.get_invitation_bundle(item.share_id)
+            safe_filename = bundle[1].original_filename if bundle is not None else "Shared document"
+            email_msg = dispatcher.build_recipient_verify_email(
+                recipient_email=item.new_challenge.target_email,
+                safe_filename=safe_filename,
+                public_base_url=public_base_url,
+                raw_token=item.raw_token,
+                raw_code=item.raw_code,
+                ttl_seconds=ttl_seconds,
+            )
+        else:
+            email_msg = dispatcher._build_auth_email(
+                recipient_email=item.new_challenge.target_email,
+                public_base_url=public_base_url,
+                raw_token=item.raw_token,
+                raw_code=item.raw_code,
+                ttl_seconds=ttl_seconds,
+            )
         try:
             dispatcher._deliver_outbox_message(
                 outbox_id=item.new_outbox.id,

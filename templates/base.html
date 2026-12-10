@@ -44,6 +44,9 @@
             <a class="nav-link {% if active_page == 'decrypt' %}is-active{% endif %}" href="{{ url_for('decrypt_page') }}" {% if active_page == 'decrypt' %}aria-current="page"{% endif %}>Decrypt</a>
           </li>
           <li>
+            <a class="nav-link {% if active_page == 'share_file' %}is-active{% endif %}" href="{{ url_for('sharing.share_file_page') }}" {% if active_page == 'share_file' %}aria-current="page"{% endif %}>Secure Share</a>
+          </li>
+          <li>
             <a class="nav-link {% if active_page == 'mathlab' %}is-active{% endif %}" href="{{ url_for('mathlab_page') }}" {% if active_page == 'mathlab' %}aria-current="page"{% endif %}>Math Lab</a>
           </li>
           <li>
