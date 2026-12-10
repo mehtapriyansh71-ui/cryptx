@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+
+{% block title %}Shared Files Dashboard — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">CryptX Secure Share · Owner Dashboard</span>
+  <h1>My Shared Files</h1>
+  <p class="page-subtitle">
+    Manage encrypted files you have shared, inspect delivery and access events, adjust recipient access or expiry bounds, and delete stored packages safely.
+  </p>
+</div>
+
+{% if not current_user or not current_user.email_verified %}
+<section class="form-panel" aria-labelledby="shared-auth-heading">
+  <h2 id="shared-auth-heading">Verified Sign-In Required</h2>
+  <div class="status-box is-warning" role="status">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+      <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Authentication Required</span>
+      <p class="status-message">
+        Sign in with your verified email account to manage shared files, recipients, and access history.
+      </p>
+    </div>
+  </div>
+  <div class="action-row">
+    <a class="btn btn-primary" href="{{ url_for('sharing.auth_page') }}">Go to Account Sign-In</a>
+  </div>
+</section>
+{% else %}
+<div class="dash-toolbar">
+  <div class="badge-row">
+    <span class="dash-badge is-info">Signed in: {{ current_user.email }}</span>
+    <span class="dash-badge" id="shared-total-badge">Loading...</span>
+  </div>
+  <div class="action-row">
+    <button type="button" class="btn btn-secondary btn-sm" id="shared-refresh-btn">Refresh</button>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('sharing.share_file_page') }}">Share New File</a>
+  </div>
+</div>
+
+<div id="shared-banner" class="status-box" role="status" aria-live="polite" hidden>
+  <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/>
+    <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+  </svg>
+  <div>
+    <span class="status-label" id="shared-banner-label">Status</span>
+    <p class="status-message" id="shared-banner-message"></p>
+  </div>
+</div>
+
+<div class="workflow-layout">
+  <section class="form-panel" aria-labelledby="shared-list-heading">
+    <h2 id="shared-list-heading">Owned Shared Packages</h2>
+
+    <div id="shared-loading-box" class="status-box is-info" role="status">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Loading</span>
+        <p class="status-message">Fetching your shared encrypted files...</p>
+      </div>
+    </div>
+
+    <div id="shared-empty-box" class="status-box is-info" role="status" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">No Shared Files</span>
+        <p class="status-message">You have not shared any encrypted files yet. Create your first share to inspect recipients and audit events.</p>
+      </div>
+    </div>
+
+    <div id="shared-files-list" class="dash-list"></div>
+
+    <div id="shared-pagination" class="pagination-bar" hidden>
+      <span class="mono" id="shared-page-info"></span>
+      <div class="action-row">
+        <button type="button" class="btn btn-secondary btn-sm" id="shared-prev-btn">Previous</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="shared-next-btn">Next</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="form-panel" id="shared-detail-panel" aria-labelledby="detail-heading">
+    <h2 id="detail-heading">File Inspector &amp; Audit Trail</h2>
+    <p class="form-hint" id="detail-placeholder">
+      Select any shared file card to inspect recipients, add recipients, extend active expiry (max {{ max_expiry_days }} days), reissue links, revoke access, or inspect sanitized access history.
+    </p>
+
+    <div id="detail-content" hidden>
+      <dl class="auth-meta-grid" id="detail-meta-grid"></dl>
+
+      <div id="detail-reissue-box" class="status-box is-success" role="status" hidden>
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 12l2.5 2.5L16 9"/>
+        </svg>
+        <div>
+          <span class="status-label">One-Time Invitation Link Issued</span>
+          <p class="status-message mono" id="detail-reissue-text"></p>
+        </div>
+      </div>
+
+      <hr class="section-divider">
+      <h3>Invited Recipients</h3>
+      <div id="detail-recipients-list"></div>
+      <div id="detail-recipients-pagination" class="pagination-bar" hidden>
+        <span class="mono" id="detail-recipients-page-info"></span>
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary btn-sm" id="detail-recips-prev">Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detail-recips-next">Next</button>
+        </div>
+      </div>
+
+      <div id="detail-add-recipient-section">
+        <hr class="section-divider">
+        <h3>Add Recipient to This File</h3>
+        <form id="detail-add-recipient-form" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="detail-add-emails">Recipient Email Address(es)</label>
+            <input type="text" id="detail-add-emails" class="input-control" placeholder="colleague@example.com" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="detail-add-expiry">Expiration</label>
+            <select id="detail-add-expiry" class="input-control">
+              <option value="1d">1 Day</option>
+              <option value="7d" selected>7 Days</option>
+              <option value="30d">30 Days</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <div class="checkbox-grid">
+              <label class="rule-item">
+                <input type="checkbox" id="detail-add-view" checked>
+                <span>Allow Viewing</span>
+              </label>
+              <label class="rule-item">
+                <input type="checkbox" id="detail-add-download">
+                <span>Allow Download</span>
+              </label>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" id="detail-add-submit">
+            Send New Invitation
+          </button>
+        </form>
+      </div>
+
+      <hr class="section-divider">
+      <h3>Sanitized Access History</h3>
+      <ul id="detail-events-list" class="event-list"></ul>
+      <div id="detail-events-pagination" class="pagination-bar" hidden>
+        <span class="mono" id="detail-events-page-info"></span>
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary btn-sm" id="detail-events-prev">Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detail-events-next">Next</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if current_user and current_user.email_verified %}
+<script src="{{ url_for('static', filename='js/shared.js') }}"></script>
+{% endif %}
+{% endblock %}

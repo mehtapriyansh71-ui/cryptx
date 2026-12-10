@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}Received Invitations — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">CryptX Secure Share · Recipient Dashboard</span>
+  <h1>Received Invitations</h1>
+  <p class="page-subtitle">
+    Encrypted documents shared with your verified email identity. Confirm an active invitation to proceed to the file password gate. Sensitive details remain hidden for unconfirmed, revoked, expired, or deleted invitations.
+  </p>
+</div>
+
+{% if not current_user or not current_user.email_verified %}
+<section class="form-panel" aria-labelledby="inv-auth-heading">
+  <h2 id="inv-auth-heading">Verified Sign-In Required</h2>
+  <div class="status-box is-warning" role="status">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+      <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Authentication Required</span>
+      <p class="status-message">
+        Sign in with a verified email address to inspect and open invitations addressed specifically to your inbox.
+      </p>
+    </div>
+  </div>
+  <div class="action-row">
+    <a class="btn btn-primary" href="{{ url_for('sharing.auth_page') }}">Go to Account Sign-In</a>
+  </div>
+</section>
+{% else %}
+<div class="dash-toolbar">
+  <div class="badge-row">
+    <span class="dash-badge is-info">Inbox Identity: {{ current_user.email }}</span>
+    <span class="dash-badge" id="inv-total-badge">Loading...</span>
+  </div>
+  <div class="action-row">
+    <button type="button" class="btn btn-secondary btn-sm" id="inv-refresh-btn">Refresh</button>
+  </div>
+</div>
+
+<div id="inv-banner" class="status-box" role="status" aria-live="polite" hidden>
+  <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/>
+    <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+  </svg>
+  <div>
+    <span class="status-label" id="inv-banner-label">Status</span>
+    <p class="status-message" id="inv-banner-message"></p>
+  </div>
+</div>
+
+<section class="form-panel" aria-labelledby="inv-list-heading">
+  <h2 id="inv-list-heading">Invitations Addressed to You</h2>
+
+  <div id="inv-loading-box" class="status-box is-info" role="status">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Loading</span>
+      <p class="status-message">Loading your received invitations...</p>
+    </div>
+  </div>
+
+  <div id="inv-empty-box" class="status-box is-info" role="status" hidden>
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">No Invitations Found</span>
+      <p class="status-message">There are currently no shared-file invitations addressed to {{ current_user.email }}.</p>
+    </div>
+  </div>
+
+  <div id="invitations-list" class="dash-list"></div>
+
+  <div id="inv-pagination" class="pagination-bar" hidden>
+    <span class="mono" id="inv-page-info"></span>
+    <div class="action-row">
+      <button type="button" class="btn btn-secondary btn-sm" id="inv-prev-btn">Previous</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="inv-next-btn">Next</button>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if current_user and current_user.email_verified %}
+<script src="{{ url_for('static', filename='js/invitations.js') }}"></script>
+{% endif %}
+{% endblock %}

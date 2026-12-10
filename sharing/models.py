@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 import uuid
 
 from sharing.db import DatabaseManager
@@ -16,9 +16,11 @@ from sharing.validators import (
     AuthenticationRequiredError,
     ChallengeError,
     DuplicateInvitationError,
+    InvalidShareStateError,
     InvitationUnavailableError,
     OwnershipError,
     RateLimitExceededError,
+    SharingValidationError,
     StoredObjectNotFoundError,
     epoch_to_utc_iso,
     normalize_email,
@@ -186,6 +188,80 @@ class CreatedShareInvite:
     invitation: ShareInvitation
     outbox: EmailOutboxEntry
     raw_token: str
+
+
+@dataclass(frozen=True)
+class PaginatedResult:
+    """Bounded pagination envelope for dashboard lists and audit logs."""
+
+    items: list[Any]
+    page: int
+    per_page: int
+    total: int
+    total_pages: int
+
+
+@dataclass(frozen=True)
+class OwnerFileSummary:
+    """Server-authoritative summary of an owner's privately stored shared file."""
+
+    file: StoredFile
+    recipient_count: int
+    active_recipient_count: int
+    verified_recipient_count: int
+    expired_recipient_count: int
+    revoked_recipient_count: int
+    delivery_failed_count: int
+    delivery_summary: str
+    any_view: bool
+    any_download: bool
+    earliest_expiry_at: str | None
+    latest_expiry_at: str | None
+    effective_state: str
+    last_activity_at: str | None
+    last_event_type: str | None
+
+
+@dataclass(frozen=True)
+class OwnerRecipientDetail:
+    """Server-authoritative invitation, outbox delivery, and active grant status per recipient."""
+
+    invitation: ShareInvitation
+    effective_status: str
+    delivery_status: str
+    delivery_transport: str | None
+    delivery_attempts: int
+    delivery_error: str | None
+    has_active_grant: bool
+    has_password_unlock: bool
+    last_access_at: str | None
+
+
+@dataclass(frozen=True)
+class RecipientInvitationItem:
+    """Recipient-scoped invitation entry with verification-gated sender/size disclosure."""
+
+    invitation: ShareInvitation
+    effective_status: str
+    original_filename: str
+    file_storage_status: str
+    original_file_size: int | None
+    sender_email: str | None
+    verification_status: str
+    last_access_at: str | None
+
+
+def _effective_invitation_status(
+    inv: ShareInvitation,
+    file_status: str,
+    now_ts: float,
+) -> str:
+    """Compute effective invitation lifecycle state against server UTC time and file status."""
+    if file_status in {"deleting", "deleted"} or inv.revoked_at is not None or inv.invitation_status == "revoked":
+        return "revoked"
+    if inv.invitation_status == "expired" or now_ts >= utc_iso_to_epoch(inv.expires_at):
+        return "expired"
+    return inv.invitation_status
 
 
 def generate_opaque_token() -> str:
@@ -2586,4 +2662,630 @@ class ShareRepository:
                 (share_id,),
             ).fetchall()
         return [_row_to_access_event(r) for r in rows]
+
+    def _summarize_owner_file(
+        self,
+        conn: sqlite3.Connection,
+        file_obj: StoredFile,
+        now_ts: float,
+    ) -> OwnerFileSummary:
+        inv_rows = conn.execute(
+            "SELECT * FROM share_invitations WHERE file_id = ? AND owner_id = ?",
+            (file_obj.id, file_obj.owner_id),
+        ).fetchall()
+        invs = [_row_to_invitation(r) for r in inv_rows]
+
+        active_count = 0
+        verified_count = 0
+        expired_count = 0
+        revoked_count = 0
+        failed_count = 0
+        any_view = False
+        any_download = False
+        expiries: list[str] = []
+        active_expiries: list[str] = []
+
+        for inv in invs:
+            eff = _effective_invitation_status(inv, file_obj.storage_status, now_ts)
+            expiries.append(inv.expires_at)
+            if inv.allow_view:
+                any_view = True
+            if inv.allow_download:
+                any_download = True
+            if eff == "revoked":
+                revoked_count += 1
+            elif eff == "expired":
+                expired_count += 1
+            elif eff == "delivery_failed":
+                failed_count += 1
+                active_expiries.append(inv.expires_at)
+            else:
+                active_count += 1
+                active_expiries.append(inv.expires_at)
+                if eff == "verified":
+                    verified_count += 1
+
+        outbox_rows = conn.execute(
+            """
+            SELECT o.share_id, o.status, o.transport_name
+            FROM email_outbox o
+            INNER JOIN (
+                SELECT share_id, MAX(created_at) AS max_created
+                FROM email_outbox
+                WHERE share_id IN (SELECT id FROM share_invitations WHERE file_id = ?)
+                GROUP BY share_id
+            ) latest ON o.share_id = latest.share_id AND o.created_at = latest.max_created
+            """,
+            (file_obj.id,),
+        ).fetchall()
+        deliv_counts = {"delivered": 0, "dev_outbox": 0, "pending": 0, "failed": 0, "cancelled": 0}
+        for row in outbox_rows:
+            st = str(row["status"])
+            tr = str(row["transport_name"] or "")
+            if st == "delivered" and tr == "dev_outbox":
+                deliv_counts["dev_outbox"] += 1
+            elif st in deliv_counts:
+                deliv_counts[st] += 1
+
+        summary_parts = []
+        if deliv_counts["delivered"]:
+            summary_parts.append(f"{deliv_counts['delivered']} delivered")
+        if deliv_counts["dev_outbox"]:
+            summary_parts.append(f"{deliv_counts['dev_outbox']} dev-outbox")
+        if deliv_counts["failed"]:
+            summary_parts.append(f"{deliv_counts['failed']} failed")
+        if deliv_counts["pending"]:
+            summary_parts.append(f"{deliv_counts['pending']} pending")
+        if deliv_counts["cancelled"] and not summary_parts:
+            summary_parts.append(f"{deliv_counts['cancelled']} cancelled")
+        delivery_summary = ", ".join(summary_parts) if summary_parts else "none"
+
+        last_ev = conn.execute(
+            """
+            SELECT event_type, created_at FROM access_events
+            WHERE file_id = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (file_obj.id,),
+        ).fetchone()
+
+        if file_obj.storage_status == "deleted":
+            eff_state = "deleted"
+        elif file_obj.storage_status == "deleting":
+            eff_state = "deleting"
+        elif active_count > 0:
+            eff_state = "active"
+        elif failed_count > 0:
+            eff_state = "delivery_failed"
+        elif invs and expired_count > 0 and revoked_count == 0:
+            eff_state = "expired"
+        elif invs and revoked_count == len(invs):
+            eff_state = "revoked"
+        elif invs and (expired_count + revoked_count) == len(invs):
+            eff_state = "expired"
+        else:
+            eff_state = "active"
+
+        target_expiries = active_expiries if active_expiries else expiries
+        return OwnerFileSummary(
+            file=file_obj,
+            recipient_count=len(invs),
+            active_recipient_count=active_count,
+            verified_recipient_count=verified_count,
+            expired_recipient_count=expired_count,
+            revoked_recipient_count=revoked_count,
+            delivery_failed_count=failed_count,
+            delivery_summary=delivery_summary,
+            any_view=any_view,
+            any_download=any_download,
+            earliest_expiry_at=min(target_expiries) if target_expiries else None,
+            latest_expiry_at=max(target_expiries) if target_expiries else None,
+            effective_state=eff_state,
+            last_activity_at=str(last_ev["created_at"]) if last_ev is not None else None,
+            last_event_type=str(last_ev["event_type"]) if last_ev is not None else None,
+        )
+
+    def list_owner_shared_files(
+        self,
+        *,
+        owner_id: str,
+        page: int,
+        per_page: int,
+    ) -> PaginatedResult:
+        """Return strictly paginated owner files scoped strictly by owner_id."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        offset = (page - 1) * per_page
+
+        with self.db.connection() as conn:
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM stored_files WHERE owner_id = ?",
+                    (owner_id,),
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                """
+                SELECT * FROM stored_files
+                WHERE owner_id = ?
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (owner_id, per_page, offset),
+            ).fetchall()
+            summaries = [
+                self._summarize_owner_file(conn, _row_to_stored_file(r), now_ts)
+                for r in rows
+            ]
+
+        total_pages = max(1, (total + per_page - 1) // per_page) if total > 0 else 1
+        return PaginatedResult(
+            items=summaries,
+            page=page,
+            per_page=per_page,
+            total=total,
+            total_pages=total_pages,
+        )
+
+    def list_owner_file_events(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+        page: int,
+        per_page: int,
+    ) -> PaginatedResult:
+        """Return paginated sanitized audit events strictly verified against file ownership."""
+        self.db.ensure_initialized()
+        offset = (page - 1) * per_page
+        with self.db.connection() as conn:
+            file_row = conn.execute("SELECT owner_id FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if file_row is None:
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM access_events WHERE file_id = ?",
+                    (file_id,),
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                """
+                SELECT * FROM access_events
+                WHERE file_id = ?
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (file_id, per_page, offset),
+            ).fetchall()
+
+        total_pages = max(1, (total + per_page - 1) // per_page) if total > 0 else 1
+        return PaginatedResult(
+            items=[_row_to_access_event(r) for r in rows],
+            page=page,
+            per_page=per_page,
+            total=total,
+            total_pages=total_pages,
+        )
+
+    def get_owner_file_detail(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+        recipients_page: int = 1,
+        recipients_per_page: int = 20,
+        events_page: int = 1,
+        events_per_page: int = 20,
+    ) -> tuple[OwnerFileSummary, PaginatedResult, PaginatedResult]:
+        """Load complete owner-only summary, paginated recipient details, and paginated audit events."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        r_offset = (recipients_page - 1) * recipients_per_page
+
+        with self.db.connection() as conn:
+            file_row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if file_row is None:
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            file_obj = _row_to_stored_file(file_row)
+            summary = self._summarize_owner_file(conn, file_obj, now_ts)
+
+            r_total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM share_invitations WHERE file_id = ? AND owner_id = ?",
+                    (file_id, owner_id),
+                ).fetchone()[0]
+            )
+            inv_rows = conn.execute(
+                """
+                SELECT * FROM share_invitations
+                WHERE file_id = ? AND owner_id = ?
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (file_id, owner_id, recipients_per_page, r_offset),
+            ).fetchall()
+
+            recipient_details: list[OwnerRecipientDetail] = []
+            for row in inv_rows:
+                inv = _row_to_invitation(row)
+                eff_status = _effective_invitation_status(inv, file_obj.storage_status, now_ts)
+                outbox_row = conn.execute(
+                    """
+                    SELECT status, transport_name, attempts, last_error
+                    FROM email_outbox
+                    WHERE share_id = ?
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (inv.id,),
+                ).fetchone()
+                grant_row = conn.execute(
+                    """
+                    SELECT password_unlock_expires_at
+                    FROM recipient_access_grants
+                    WHERE share_id = ? AND revoked_at IS NULL AND expires_at > ?
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (inv.id, now_iso),
+                ).fetchone()
+                last_access_row = conn.execute(
+                    """
+                    SELECT created_at FROM access_events
+                    WHERE share_id = ? AND outcome = 'success'
+                      AND event_type IN ('VIEW_GRANTED', 'DOWNLOAD_INITIATED', 'RECIPIENT_PASSWORD_VERIFIED', 'RECIPIENT_EMAIL_VERIFIED')
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (inv.id,),
+                ).fetchone()
+
+                has_grant = grant_row is not None and eff_status not in {"revoked", "expired"}
+                has_unlock = (
+                    has_grant
+                    and grant_row["password_unlock_expires_at"] is not None
+                    and now_ts < utc_iso_to_epoch(str(grant_row["password_unlock_expires_at"]))
+                )
+                deliv_status = str(outbox_row["status"]) if outbox_row is not None else "unknown"
+                deliv_transport = (
+                    str(outbox_row["transport_name"])
+                    if outbox_row is not None and outbox_row["transport_name"] is not None
+                    else None
+                )
+                if deliv_status == "delivered" and deliv_transport == "dev_outbox":
+                    deliv_status = "dev_outbox"
+
+                recipient_details.append(
+                    OwnerRecipientDetail(
+                        invitation=inv,
+                        effective_status=eff_status,
+                        delivery_status=deliv_status,
+                        delivery_transport=deliv_transport,
+                        delivery_attempts=int(outbox_row["attempts"]) if outbox_row is not None else 0,
+                        delivery_error=(
+                            str(outbox_row["last_error"])
+                            if outbox_row is not None and outbox_row["last_error"] is not None
+                            else None
+                        ),
+                        has_active_grant=has_grant,
+                        has_password_unlock=has_unlock,
+                        last_access_at=(
+                            str(last_access_row["created_at"]) if last_access_row is not None else None
+                        ),
+                    )
+                )
+
+        r_pages = max(1, (r_total + recipients_per_page - 1) // recipients_per_page) if r_total > 0 else 1
+        recipients_page_obj = PaginatedResult(
+            items=recipient_details,
+            page=recipients_page,
+            per_page=recipients_per_page,
+            total=r_total,
+            total_pages=r_pages,
+        )
+        events_page_obj = self.list_owner_file_events(
+            file_id=file_id,
+            owner_id=owner_id,
+            page=events_page,
+            per_page=events_per_page,
+        )
+        return summary, recipients_page_obj, events_page_obj
+
+    def extend_invitation_expiry(
+        self,
+        *,
+        file_id: str,
+        invitation_id: str,
+        owner_id: str,
+        owner_email: str,
+        new_expires_at: str,
+        max_expiry_days: int,
+    ) -> ShareInvitation:
+        """Extend an active non-revoked, non-expired invitation within the max expiry limit."""
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        new_exp_ts = utc_iso_to_epoch(new_expires_at)
+        max_allowed_ts = now_ts + float(max_expiry_days) * 86400.0
+        if new_exp_ts > max_allowed_ts + 1.0:
+            raise SharingValidationError(f"Expiration cannot exceed {max_expiry_days} days from now.")
+
+        with self.db.transaction() as conn:
+            file_row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if file_row is None:
+                raise StoredObjectNotFoundError()
+            if str(file_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+            if str(file_row["storage_status"]) != "active" or file_row["deleted_at"] is not None:
+                raise InvalidShareStateError(
+                    "Cannot extend invitation expiry because the shared file is no longer active."
+                )
+
+            inv_row = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ? AND file_id = ?",
+                (invitation_id, file_id),
+            ).fetchone()
+            if inv_row is None:
+                raise InvitationUnavailableError("Invitation record not found.")
+            if str(inv_row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            if inv_row["revoked_at"] is not None or str(inv_row["invitation_status"]) == "revoked":
+                raise InvalidShareStateError("Revoked invitations cannot be extended.")
+
+            current_exp_ts = utc_iso_to_epoch(str(inv_row["expires_at"]))
+            if str(inv_row["invitation_status"]) == "expired" or now_ts >= current_exp_ts:
+                raise InvalidShareStateError(
+                    "Expired invitations cannot be revived; invite the recipient again."
+                )
+            if new_exp_ts <= current_exp_ts:
+                raise SharingValidationError(
+                    "New expiration must be later than the current invitation expiration."
+                )
+
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET expires_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_expires_at, now_iso, invitation_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (?, ?, ?, 'EXPIRY_EXTENDED', 'success', ?, ?)
+                """,
+                (invitation_id, file_id, owner_email, f"UNTIL_{new_expires_at[:10]}", now_iso),
+            )
+            updated = conn.execute(
+                "SELECT * FROM share_invitations WHERE id = ?",
+                (invitation_id,),
+            ).fetchone()
+        return _row_to_invitation(updated)
+
+    def prepare_shared_file_deletion(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+    ) -> tuple[StoredFile, bool]:
+        """
+        Phase 1 of safe deletion: verify ownership, mark file 'deleting' (unless already deleted),
+        and immediately revoke all associated invitations, grants, unlock windows, challenges, and outbox rows.
+        """
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if row is None:
+                raise StoredObjectNotFoundError()
+            if str(row["owner_id"]) != owner_id:
+                raise OwnershipError()
+
+            # Always invalidate any lingering invitations/grants/unlocks regardless of prior status.
+            conn.execute(
+                """
+                UPDATE share_invitations
+                SET revoked_at = COALESCE(revoked_at, ?),
+                    invitation_status = 'revoked',
+                    updated_at = ?
+                WHERE file_id = ? AND (revoked_at IS NULL OR invitation_status != 'revoked')
+                """,
+                (now_iso, now_iso, file_id),
+            )
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET revoked_at = COALESCE(revoked_at, ?),
+                    password_unlock_expires_at = NULL
+                WHERE file_id = ? AND (revoked_at IS NULL OR password_unlock_expires_at IS NOT NULL)
+                """,
+                (now_iso, file_id),
+            )
+            conn.execute(
+                """
+                UPDATE email_verification_challenges
+                SET invalidated_reason = 'file_deleted'
+                WHERE share_id IN (SELECT id FROM share_invitations WHERE file_id = ?)
+                  AND consumed_at IS NULL
+                  AND invalidated_reason IS NULL
+                """,
+                (file_id,),
+            )
+            conn.execute(
+                """
+                UPDATE email_outbox
+                SET status = 'cancelled',
+                    last_error = COALESCE(last_error, 'Shared file deleted'),
+                    next_retry_at = NULL,
+                    updated_at = ?
+                WHERE share_id IN (SELECT id FROM share_invitations WHERE file_id = ?)
+                  AND status IN ('pending', 'failed')
+                """,
+                (now_iso, file_id),
+            )
+
+            was_deleted = str(row["storage_status"]) == "deleted"
+            if was_deleted:
+                return _row_to_stored_file(row), True
+
+            conn.execute(
+                """
+                UPDATE stored_files
+                SET storage_status = 'deleting', updated_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (now_iso, file_id, owner_id),
+            )
+            updated = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            return _row_to_stored_file(updated), False
+
+    def finalize_shared_file_deletion(
+        self,
+        *,
+        file_id: str,
+        owner_id: str,
+        actor_email: str,
+    ) -> StoredFile:
+        """Phase 2 of safe deletion: finalize 'deleted' state and log SHARED_FILE_DELETED audit event."""
+        self.db.ensure_initialized()
+        now_iso = epoch_to_utc_iso(self.clock())
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+            if row is None:
+                raise StoredObjectNotFoundError()
+            if str(row["owner_id"]) != owner_id:
+                raise OwnershipError()
+            conn.execute(
+                """
+                UPDATE stored_files
+                SET storage_status = 'deleted',
+                    deleted_at = COALESCE(deleted_at, ?),
+                    updated_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (now_iso, now_iso, file_id, owner_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO access_events (
+                    share_id, file_id, actor_email, event_type, outcome, reason_code, created_at
+                ) VALUES (NULL, ?, ?, 'SHARED_FILE_DELETED', 'success', NULL, ?)
+                """,
+                (file_id, actor_email, now_iso),
+            )
+            updated = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        return _row_to_stored_file(updated)
+
+    def list_recipient_invitations(
+        self,
+        *,
+        recipient_email: str,
+        page: int,
+        per_page: int,
+    ) -> PaginatedResult:
+        """
+        Return strictly recipient-isolated paginated invitations matching recipient_email.
+        Suppresses sender identity and file size until the invitation is verified and active.
+        """
+        self.db.ensure_initialized()
+        now_ts = self.clock()
+        now_iso = epoch_to_utc_iso(now_ts)
+        offset = (page - 1) * per_page
+
+        with self.db.connection() as conn:
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM share_invitations WHERE recipient_email = ?",
+                    (recipient_email,),
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                """
+                SELECT si.*, sf.original_filename, sf.original_file_size, sf.storage_status,
+                       u.email AS owner_email
+                FROM share_invitations si
+                INNER JOIN stored_files sf ON sf.id = si.file_id
+                INNER JOIN users u ON u.id = si.owner_id
+                WHERE si.recipient_email = ?
+                ORDER BY si.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (recipient_email, per_page, offset),
+            ).fetchall()
+
+            items: list[RecipientInvitationItem] = []
+            for row in rows:
+                inv = _row_to_invitation(row)
+                file_status = str(row["storage_status"])
+                eff_status = _effective_invitation_status(inv, file_status, now_ts)
+                grant_row = conn.execute(
+                    """
+                    SELECT password_unlock_expires_at
+                    FROM recipient_access_grants
+                    WHERE share_id = ? AND recipient_email = ? AND revoked_at IS NULL AND expires_at > ?
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (inv.id, recipient_email, now_iso),
+                ).fetchone()
+                last_access = conn.execute(
+                    """
+                    SELECT created_at FROM access_events
+                    WHERE share_id = ? AND outcome = 'success'
+                      AND event_type IN ('VIEW_GRANTED', 'DOWNLOAD_INITIATED', 'RECIPIENT_EMAIL_VERIFIED')
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (inv.id,),
+                ).fetchone()
+
+                is_active_inv = eff_status in {"pending", "verified"} and file_status == "active"
+                can_disclose = (
+                    is_active_inv
+                    and inv.verified_at is not None
+                    and eff_status == "verified"
+                )
+                unlocked = (
+                    can_disclose
+                    and grant_row is not None
+                    and grant_row["password_unlock_expires_at"] is not None
+                    and now_ts < utc_iso_to_epoch(str(grant_row["password_unlock_expires_at"]))
+                )
+
+                if not is_active_inv:
+                    ver_status = "unavailable" if file_status != "active" else eff_status
+                elif unlocked:
+                    ver_status = "password_unlocked"
+                elif can_disclose:
+                    ver_status = "verified"
+                else:
+                    ver_status = "pending_confirmation"
+
+                items.append(
+                    RecipientInvitationItem(
+                        invitation=inv,
+                        effective_status=eff_status,
+                        original_filename=str(row["original_filename"]),
+                        file_storage_status=file_status,
+                        original_file_size=int(row["original_file_size"]) if can_disclose else None,
+                        sender_email=str(row["owner_email"]) if can_disclose else None,
+                        verification_status=ver_status,
+                        last_access_at=str(last_access["created_at"]) if last_access is not None else None,
+                    )
+                )
+
+        total_pages = max(1, (total + per_page - 1) // per_page) if total > 0 else 1
+        return PaginatedResult(
+            items=items,
+            page=page,
+            per_page=per_page,
+            total=total,
+            total_pages=total_pages,
+        )
 

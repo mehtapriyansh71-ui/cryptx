@@ -13,6 +13,8 @@ from crypto.validators import CryptXError, DecryptionFailedError, FileTooLargeEr
 from sharing.email_service import EmailTransport, TransactionalEmailDispatcher
 from sharing.models import (
     IdentityRepository,
+    OwnerFileSummary,
+    PaginatedResult,
     RecipientAccessGrant,
     ShareInvitation,
     ShareRepository,
@@ -29,6 +31,7 @@ from sharing.validators import (
     MailConfigurationError,
     PasswordVerificationRequiredError,
     SharingValidationError,
+    StorageError,
     epoch_to_utc_iso,
     has_pdf_signature,
     is_pdf_filename,
@@ -992,3 +995,209 @@ class ShareService:
             reason_code=None,
         )
         return ctx, plaintext, download_name
+
+    # -----------------------------------------------------------------------
+    # Stage 7F — Owner & Recipient Dashboard Services
+    # -----------------------------------------------------------------------
+
+    def list_owned_shares(
+        self,
+        *,
+        page: int = 1,
+        per_page: int = 10,
+    ) -> PaginatedResult:
+        """Return paginated shared-file summaries belonging strictly to the signed-in owner."""
+        owner, _session = self._require_verified_owner()
+        return self.share_repo.list_owner_shared_files(
+            owner_id=owner.id,
+            page=page,
+            per_page=per_page,
+        )
+
+    def get_owned_share_detail(
+        self,
+        *,
+        file_id: str,
+        recipients_page: int = 1,
+        recipients_per_page: int = 20,
+        events_page: int = 1,
+        events_per_page: int = 20,
+    ) -> tuple[OwnerFileSummary, PaginatedResult, PaginatedResult]:
+        """Return owner-verified file summary, recipient details, and paginated audit history."""
+        owner, _session = self._require_verified_owner()
+        return self.share_repo.get_owner_file_detail(
+            file_id=file_id,
+            owner_id=owner.id,
+            recipients_page=recipients_page,
+            recipients_per_page=recipients_per_page,
+            events_page=events_page,
+            events_per_page=events_per_page,
+        )
+
+    def list_owned_file_events(
+        self,
+        *,
+        file_id: str,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> PaginatedResult:
+        """Return paginated audit events for an owner's file."""
+        owner, _session = self._require_verified_owner()
+        return self.share_repo.list_owner_file_events(
+            file_id=file_id,
+            owner_id=owner.id,
+            page=page,
+            per_page=per_page,
+        )
+
+    def extend_recipient_invitation_expiry(
+        self,
+        *,
+        file_id: str,
+        invitation_id: str,
+        expiry_option: str | None,
+        custom_expires_at: str | None = None,
+    ) -> ShareInvitation:
+        """Extend an active eligible invitation's expiry without reviving revoked/expired items."""
+        owner, _session = self._require_verified_owner()
+        max_days = int(self.app.config.get("MAX_SHARE_EXPIRY_DAYS", 90))
+        new_expires_at = resolve_expiry_timestamp(
+            expiry_option,
+            custom_expires_at=custom_expires_at,
+            max_expiry_days=max_days,
+            clock=self.clock,
+        )
+        window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+        limit = int(self.app.config.get("SHARE_RATE_LIMIT_MAX", 20))
+        self.identity_repo.check_and_record_rate_limit(
+            ((f"share_expiry:{owner.id}", limit, window),)
+        )
+        return self.share_repo.extend_invitation_expiry(
+            file_id=file_id,
+            invitation_id=invitation_id,
+            owner_id=owner.id,
+            owner_email=owner.email,
+            new_expires_at=new_expires_at,
+            max_expiry_days=max_days,
+        )
+
+    def delete_shared_file(self, *, file_id: str) -> tuple[StoredFile, bool]:
+        """
+        Two-phase idempotent deletion:
+        1. Verify owner and mark DB record 'deleting' + immediately revoke all invitations/grants/unlocks.
+        2. Remove encrypted package from private storage; if removal fails, keep 'deleting' (never active!) for safe retry.
+        3. Finalize DB record 'deleted' and log audit event.
+        """
+        owner, _session = self._require_verified_owner()
+        window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+        limit = int(self.app.config.get("SHARE_RATE_LIMIT_MAX", 20))
+        self.identity_repo.check_and_record_rate_limit(
+            ((f"share_delete:{owner.id}", limit, window),)
+        )
+
+        record, was_deleted = self.share_repo.prepare_shared_file_deletion(
+            file_id=file_id,
+            owner_id=owner.id,
+        )
+        if was_deleted:
+            try:
+                self.storage.delete_object(record.encrypted_storage_key)
+            except Exception as exc:
+                self.share_repo.record_access_event(
+                    share_id=None,
+                    file_id=record.id,
+                    actor_email=owner.email,
+                    event_type="SHARED_FILE_DELETE_FAILED",
+                    outcome="failure",
+                    reason_code="STORAGE_DELETE_FAILED",
+                )
+                if isinstance(exc, CryptXError):
+                    raise
+                raise StorageError("Unable to delete encrypted file from storage.") from exc
+            return record, True
+
+        try:
+            self.storage.delete_object(record.encrypted_storage_key)
+        except Exception as exc:
+            self.share_repo.record_access_event(
+                share_id=None,
+                file_id=record.id,
+                actor_email=owner.email,
+                event_type="SHARED_FILE_DELETE_FAILED",
+                outcome="failure",
+                reason_code="STORAGE_DELETE_FAILED",
+            )
+            if isinstance(exc, CryptXError):
+                raise
+            raise StorageError("Unable to delete encrypted file from storage. Retry deletion safely.") from exc
+
+        deleted_record = self.share_repo.finalize_shared_file_deletion(
+            file_id=record.id,
+            owner_id=owner.id,
+            actor_email=owner.email,
+        )
+        return deleted_record, False
+
+    def list_received_invitations(
+        self,
+        *,
+        page: int = 1,
+        per_page: int = 10,
+    ) -> PaginatedResult:
+        """List paginated invitations addressed strictly to the current verified user's email."""
+        user, _session = self._require_verified_owner()
+        return self.share_repo.list_recipient_invitations(
+            recipient_email=user.email,
+            page=page,
+            per_page=per_page,
+        )
+
+    def open_invitation_for_signed_in_recipient(
+        self,
+        *,
+        share_id: str,
+    ) -> tuple[EvaluatedShareContext, str]:
+        """
+        Bind signed-in verified recipient to their matching invitation using its authenticated
+        reference (without requiring raw URL tokens), ready for the Stage 7D/7E file password gate.
+        """
+        user, session = self._require_verified_owner()
+        window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+        limit = int(self.app.config.get("SHARE_RATE_LIMIT_MAX", 20))
+        self.identity_repo.check_and_record_rate_limit(
+            ((f"recv_open:{user.id}", limit, window),)
+        )
+
+        bundle = self.share_repo.get_invitation_bundle(share_id)
+        if bundle is None:
+            raise InvitationUnavailableError()
+        inv, stored_file, _owner = bundle
+        if inv.recipient_email != user.email:
+            self.share_repo.record_access_event(
+                share_id=inv.id,
+                file_id=stored_file.id,
+                actor_email=user.email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="CROSS_RECIPIENT_INVITATION_OPEN",
+            )
+            raise InvitationUnavailableError()
+
+        ctx = self.evaluate_share_access(share_id=inv.id, require_verified_grant=False)
+        grant_ttl = int(self.app.config.get("RECIPIENT_GRANT_TTL_SECONDS", 3600))
+        updated_inv, grant, raw_grant_token = self.share_repo.mark_verified_and_create_grant(
+            share_id=ctx.invitation.id,
+            file_id=ctx.stored_file.id,
+            recipient_email=ctx.invitation.recipient_email,
+            auth_session_id=session.id,
+            grant_ttl_seconds=grant_ttl,
+        )
+        updated_ctx = EvaluatedShareContext(
+            invitation=updated_inv,
+            stored_file=ctx.stored_file,
+            owner=ctx.owner,
+            grant=grant,
+            email_verified=True,
+            password_unlocked=False,
+        )
+        return updated_ctx, raw_grant_token

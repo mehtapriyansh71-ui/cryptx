@@ -160,6 +160,14 @@ class InlinePreviewUnsupportedError(CryptXError):
     default_message = "Inline browser viewing is supported only for verified PDF documents."
 
 
+class InvalidShareStateError(CryptXError):
+    """Raised when a mutation targets a revoked, expired, or deleted share/file state."""
+
+    code = "INVALID_INVITATION_STATE"
+    status_code = 409
+    default_message = "This invitation or shared file is in a state that no longer permits that action."
+
+
 def contains_control_chars(value: str) -> bool:
     """Return True if value contains ASCII/Unicode control or formatting chars or line breaks."""
     for ch in value:
@@ -378,3 +386,34 @@ def is_pdf_filename(filename: str | None) -> bool:
 def has_pdf_signature(content: bytes) -> bool:
     """Return True only when decrypted content begins with the %PDF- header signature."""
     return isinstance(content, (bytes, bytearray)) and bytes(content).startswith(b"%PDF-")
+
+
+def parse_pagination_params(
+    raw_page: str | int | None,
+    raw_per_page: str | int | None,
+    *,
+    default_per_page: int = 10,
+    max_per_page: int = 50,
+) -> tuple[int, int]:
+    """Validate and bound pagination parameters strictly to prevent unbounded queries."""
+    if raw_page is None or (isinstance(raw_page, str) and not raw_page.strip()):
+        page = 1
+    else:
+        try:
+            page = int(raw_page)
+        except (TypeError, ValueError) as exc:
+            raise SharingValidationError("Page number must be a positive integer.") from exc
+    if page < 1:
+        raise SharingValidationError("Page number must be at least 1.")
+
+    if raw_per_page is None or (isinstance(raw_per_page, str) and not raw_per_page.strip()):
+        per_page = default_per_page
+    else:
+        try:
+            per_page = int(raw_per_page)
+        except (TypeError, ValueError) as exc:
+            raise SharingValidationError("Items per page must be a positive integer.") from exc
+    if per_page < 1:
+        raise SharingValidationError("Items per page must be at least 1.")
+    per_page = min(per_page, max_per_page)
+    return page, per_page

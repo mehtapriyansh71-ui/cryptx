@@ -31,6 +31,7 @@ from sharing.validators import (
     InvitationUnavailableError,
     SharingValidationError,
     is_pdf_filename,
+    parse_pagination_params,
 )
 
 
@@ -121,7 +122,9 @@ def _cleanup_invalid_session_cookie(response: Response) -> Response:
     pending_preauth = getattr(g, "_pending_preauth_csrf_cookie", None)
     if pending_preauth and auth_service is not None:
         auth_service.attach_preauth_csrf_cookie(response, pending_preauth)
-    if request.path.startswith(("/auth", "/api/auth/", "/share", "/api/share")):
+    if request.path.startswith(
+        ("/auth", "/api/auth/", "/share", "/api/share", "/invitations", "/api/invitations")
+    ):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -957,4 +960,301 @@ def api_share_download() -> Response:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Stage 7F — Shared File Management (/shared) & Received Invitations (/invitations)
+# ---------------------------------------------------------------------------
+
+
+def _serialize_stored_file_summary(summary) -> dict[str, Any]:
+    f = summary.file
+    return {
+        "id": f.id,
+        "original_filename": f.original_filename,
+        "original_file_size": f.original_file_size,
+        "encrypted_file_size": f.encrypted_file_size,
+        "storage_status": f.storage_status,
+        "effective_state": summary.effective_state,
+        "created_at": f.created_at,
+        "updated_at": f.updated_at,
+        "deleted_at": f.deleted_at,
+        "recipient_count": summary.recipient_count,
+        "active_recipient_count": summary.active_recipient_count,
+        "verified_recipient_count": summary.verified_recipient_count,
+        "expired_recipient_count": summary.expired_recipient_count,
+        "revoked_recipient_count": summary.revoked_recipient_count,
+        "delivery_failed_count": summary.delivery_failed_count,
+        "delivery_summary": summary.delivery_summary,
+        "any_view": summary.any_view,
+        "any_download": summary.any_download,
+        "earliest_expiry_at": summary.earliest_expiry_at,
+        "latest_expiry_at": summary.latest_expiry_at,
+        "last_activity_at": summary.last_activity_at,
+        "last_event_type": summary.last_event_type,
+    }
+
+
+def _serialize_owner_recipient(detail) -> dict[str, Any]:
+    inv = detail.invitation
+    return {
+        "id": inv.id,
+        "recipient_email": inv.recipient_email,
+        "invitation_status": inv.invitation_status,
+        "effective_status": detail.effective_status,
+        "delivery_status": detail.delivery_status,
+        "delivery_transport": detail.delivery_transport,
+        "delivery_attempts": detail.delivery_attempts,
+        "delivery_error": detail.delivery_error,
+        "allow_view": inv.allow_view,
+        "allow_download": inv.allow_download,
+        "created_at": inv.created_at,
+        "expires_at": inv.expires_at,
+        "revoked_at": inv.revoked_at,
+        "verified_at": inv.verified_at,
+        "has_active_grant": detail.has_active_grant,
+        "has_password_unlock": detail.has_password_unlock,
+        "last_access_at": detail.last_access_at,
+    }
+
+
+def _serialize_access_event(ev) -> dict[str, Any]:
+    return {
+        "id": ev.id,
+        "share_id": ev.share_id,
+        "file_id": ev.file_id,
+        "actor_email": ev.actor_email,
+        "event_type": ev.event_type,
+        "outcome": ev.outcome,
+        "reason_code": ev.reason_code,
+        "created_at": ev.created_at,
+    }
+
+
+def _serialize_received_invitation(item) -> dict[str, Any]:
+    inv = item.invitation
+    return {
+        "id": inv.id,
+        "original_filename": item.original_filename,
+        "file_storage_status": item.file_storage_status,
+        "original_file_size": item.original_file_size,
+        "sender_email": item.sender_email,
+        "invitation_status": inv.invitation_status,
+        "effective_status": item.effective_status,
+        "verification_status": item.verification_status,
+        "allow_view": inv.allow_view,
+        "allow_download": inv.allow_download,
+        "created_at": inv.created_at,
+        "expires_at": inv.expires_at,
+        "verified_at": inv.verified_at,
+        "revoked_at": inv.revoked_at,
+        "last_access_at": item.last_access_at,
+    }
+
+
+def _serialize_pagination(paged) -> dict[str, Any]:
+    return {
+        "page": paged.page,
+        "per_page": paged.per_page,
+        "total": paged.total,
+        "total_pages": paged.total_pages,
+    }
+
+
+@sharing_bp.get("/shared")
+def shared_dashboard_page() -> Response:
+    """Render the owner Shared Files management dashboard."""
+    auth_service = _auth_service()
+    auth_service.rotate_if_due()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    html = render_template(
+        "shared.html",
+        active_page="shared",
+        csrf_token=csrf_token,
+        max_expiry_days=int(current_app.config.get("MAX_SHARE_EXPIRY_DAYS", 90)),
+        public_base_url=current_app.config.get("PUBLIC_BASE_URL", "http://127.0.0.1:5000"),
+    )
+    response = make_response(html, 200)
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.get("/api/shared/files")
+def api_shared_files_list() -> Response:
+    """Return bounded, paginated shared-file summaries belonging strictly to signed-in owner."""
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to view shared files.")
+    page, per_page = parse_pagination_params(
+        request.args.get("page"),
+        request.args.get("per_page"),
+        default_per_page=10,
+        max_per_page=50,
+    )
+    paged = _share_service().list_owned_shares(page=page, per_page=per_page)
+    return _json_success(
+        {
+            "files": [_serialize_stored_file_summary(item) for item in paged.items],
+            "pagination": _serialize_pagination(paged),
+        }
+    )
+
+
+@sharing_bp.get("/api/shared/files/<file_id>")
+def api_shared_file_detail(file_id: str) -> Response:
+    """Return owner-verified file summary alongside paginated recipients and audit history."""
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to inspect file shares.")
+    r_page, r_per_page = parse_pagination_params(
+        request.args.get("recipients_page"),
+        request.args.get("recipients_per_page"),
+        default_per_page=20,
+        max_per_page=50,
+    )
+    e_page, e_per_page = parse_pagination_params(
+        request.args.get("events_page"),
+        request.args.get("events_per_page"),
+        default_per_page=20,
+        max_per_page=50,
+    )
+    summary, recipients_paged, events_paged = _share_service().get_owned_share_detail(
+        file_id=file_id,
+        recipients_page=r_page,
+        recipients_per_page=r_per_page,
+        events_page=e_page,
+        events_per_page=e_per_page,
+    )
+    return _json_success(
+        {
+            "file": _serialize_stored_file_summary(summary),
+            "recipients": [_serialize_owner_recipient(r) for r in recipients_paged.items],
+            "recipients_pagination": _serialize_pagination(recipients_paged),
+            "events": [_serialize_access_event(ev) for ev in events_paged.items],
+            "events_pagination": _serialize_pagination(events_paged),
+        }
+    )
+
+
+@sharing_bp.get("/api/shared/files/<file_id>/events")
+def api_shared_file_events(file_id: str) -> Response:
+    """Return paginated sanitized audit events for an owner's shared file."""
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to view access history.")
+    page, per_page = parse_pagination_params(
+        request.args.get("page"),
+        request.args.get("per_page"),
+        default_per_page=20,
+        max_per_page=50,
+    )
+    paged = _share_service().list_owned_file_events(file_id=file_id, page=page, per_page=per_page)
+    return _json_success(
+        {
+            "events": [_serialize_access_event(ev) for ev in paged.items],
+            "pagination": _serialize_pagination(paged),
+        }
+    )
+
+
+@sharing_bp.post("/api/shares/<file_id>/recipients/<invitation_id>/extend-expiry")
+def api_share_extend_expiry(file_id: str, invitation_id: str) -> Response:
+    """Extend expiry of an active eligible recipient invitation within policy bounds."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    payload = _extract_payload()
+    updated = _share_service().extend_recipient_invitation_expiry(
+        file_id=file_id,
+        invitation_id=invitation_id,
+        expiry_option=payload.get("expiry_option"),
+        custom_expires_at=payload.get("custom_expires_at"),
+    )
+    return _json_success({"invitation": _serialize_invitation_record(updated)})
+
+
+@sharing_bp.route("/api/shares/<file_id>/delete", methods=["POST"])
+@sharing_bp.route("/api/shares/<file_id>", methods=["DELETE"])
+def api_shared_file_delete(file_id: str) -> Response:
+    """Safely and idempotently delete an owned shared file and invalidate all access."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError()
+    auth_service.require_csrf()
+
+    deleted_file, already_deleted = _share_service().delete_shared_file(file_id=file_id)
+    return _json_success(
+        {
+            "deleted": True,
+            "already_deleted": already_deleted,
+            "file": {
+                "id": deleted_file.id,
+                "original_filename": deleted_file.original_filename,
+                "storage_status": deleted_file.storage_status,
+                "deleted_at": deleted_file.deleted_at,
+            },
+        }
+    )
+
+
+@sharing_bp.get("/invitations")
+def received_invitations_page() -> Response:
+    """Render the authenticated recipient's Received Invitations dashboard."""
+    auth_service = _auth_service()
+    auth_service.rotate_if_due()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    html = render_template(
+        "invitations.html",
+        active_page="invitations",
+        csrf_token=csrf_token,
+    )
+    response = make_response(html, 200)
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.get("/api/invitations")
+def api_received_invitations_list() -> Response:
+    """Return bounded, paginated invitations strictly addressed to the signed-in email."""
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to view received invitations.")
+    page, per_page = parse_pagination_params(
+        request.args.get("page"),
+        request.args.get("per_page"),
+        default_per_page=10,
+        max_per_page=50,
+    )
+    paged = _share_service().list_received_invitations(page=page, per_page=per_page)
+    return _json_success(
+        {
+            "invitations": [_serialize_received_invitation(item) for item in paged.items],
+            "pagination": _serialize_pagination(paged),
+        }
+    )
+
+
+@sharing_bp.post("/api/invitations/<share_id>/open")
+def api_received_invitation_open(share_id: str) -> Response:
+    """Open an authenticated received invitation into /share/access without exposing raw tokens."""
+    auth_service = _auth_service()
+    if getattr(g, "current_session", None) is None:
+        raise AuthenticationRequiredError("Sign in with a verified email address to open this invitation.")
+    auth_service.require_csrf()
+
+    share_service = _share_service()
+    ctx, raw_grant_token = share_service.open_invitation_for_signed_in_recipient(share_id=share_id)
+    grant_ttl = int(current_app.config.get("RECIPIENT_GRANT_TTL_SECONDS", 3600))
+    response = _json_success(
+        {
+            "redirect_url": "/share/access",
+            "filename": ctx.stored_file.original_filename,
+            "allow_view": ctx.invitation.allow_view,
+            "allow_download": ctx.invitation.allow_download,
+        }
+    )
+    share_service.set_share_context_cookie(response, ctx.invitation.id)
+    share_service.set_recipient_grant_cookie(response, raw_grant_token, max_age_seconds=grant_ttl)
+    response.delete_cookie(RECIPIENT_CHAL_COOKIE, path="/")
     return response
