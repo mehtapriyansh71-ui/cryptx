@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from typing import Any
 
 from flask import (
@@ -14,6 +15,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
 )
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -28,6 +30,7 @@ from sharing.validators import (
     AuthenticationRequiredError,
     InvitationUnavailableError,
     SharingValidationError,
+    is_pdf_filename,
 )
 
 
@@ -127,7 +130,7 @@ def _cleanup_invalid_session_cookie(response: Response) -> Response:
         if not request.path.startswith("/api/") and response.mimetype == "text/html":
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
-                "img-src 'self'; object-src 'none'; frame-ancestors 'none'; "
+                "img-src 'self'; frame-src 'self'; object-src 'none'; frame-ancestors 'none'; "
                 "base-uri 'self'; form-action 'self'"
             )
     return response
@@ -137,6 +140,17 @@ def _cleanup_invalid_session_cookie(response: Response) -> Response:
 def _handle_sharing_error(exc: CryptXError):
     if request.path.startswith("/api/"):
         return _json_error(exc.code, exc.user_message, exc.status_code)
+    if request.path == "/share/view" or request.path.startswith("/share/view/"):
+        return (
+            render_template(
+                "share_view.html",
+                active_page="share_access",
+                page_error=exc.user_message,
+                view_state=None,
+                csrf_token="",
+            ),
+            exc.status_code,
+        )
     if request.path.startswith("/share"):
         return (
             render_template(
@@ -658,6 +672,7 @@ def _build_recipient_access_state() -> tuple[dict[str, Any] | None, str | None]:
         "expires_at": ctx.invitation.expires_at,
         "allow_view": ctx.invitation.allow_view,
         "allow_download": ctx.invitation.allow_download,
+        "is_pdf_previewable": is_pdf_filename(ctx.stored_file.original_filename),
         "email_verified": ctx.email_verified,
         "password_unlocked": ctx.password_unlocked,
         "unlock_expires_at": (
@@ -826,11 +841,120 @@ def api_share_verify_password() -> Response:
             "password_verified": True,
             "unlock_expires_at": ctx.grant.password_unlock_expires_at,
             "filename": ctx.stored_file.original_filename,
+            "file_size": ctx.stored_file.original_file_size,
+            "sender_email": ctx.owner.email,
             "allow_view": ctx.invitation.allow_view,
             "allow_download": ctx.invitation.allow_download,
-            "message": (
-                "File password verified via AES-256-GCM authentication. "
-                "Protected document viewing and downloading will be enabled in Stage 7E."
-            ),
+            "is_pdf_previewable": is_pdf_filename(ctx.stored_file.original_filename),
+            "message": "File password verified via AES-256-GCM authentication. Access unlocked.",
         }
     )
+
+
+def _extract_password_input() -> str | None:
+    if request.is_json:
+        parsed = request.get_json(silent=True)
+        val = parsed.get("password") if isinstance(parsed, dict) else None
+        return val if isinstance(val, str) else None
+    val = request.form.get("password")
+    return val if isinstance(val, str) else None
+
+
+@sharing_bp.get("/share/<raw_token>/view")
+def share_view_token_landing(raw_token: str) -> Response:
+    """Exchange raw share URL token for context cookie and redirect to tokenless /share/view."""
+    share_service = _share_service()
+    response = make_response(redirect("/share/view", code=302))
+    try:
+        inv = share_service.resolve_invitation_from_raw_token(raw_token)
+        share_service.set_share_context_cookie(response, inv.id)
+    except InvitationUnavailableError:
+        share_service.clear_share_context_cookie(response)
+        share_service.clear_recipient_grant_cookie(response)
+    response.delete_cookie(RECIPIENT_CHAL_COOKIE, path="/")
+    return response
+
+
+@sharing_bp.get("/share/view")
+def share_view_page() -> Response:
+    """Render protected same-origin document viewing shell after server-side 8-point checks."""
+    auth_service = _auth_service()
+    auth_service.rotate_if_due()
+    ctx = _share_service().verify_view_page_access()
+    csrf_token, preauth_cookie = auth_service.get_active_csrf_token()
+    assert ctx.grant is not None
+
+    view_state = {
+        "filename": ctx.stored_file.original_filename,
+        "file_size": ctx.stored_file.original_file_size,
+        "sender_email": ctx.owner.email,
+        "expires_at": ctx.invitation.expires_at,
+        "unlock_expires_at": ctx.grant.password_unlock_expires_at,
+        "allow_view": ctx.invitation.allow_view,
+        "allow_download": ctx.invitation.allow_download,
+        "is_pdf_previewable": is_pdf_filename(ctx.stored_file.original_filename),
+    }
+    html = render_template(
+        "share_view.html",
+        active_page="share_access",
+        csrf_token=csrf_token,
+        view_state=view_state,
+        page_error=None,
+    )
+    response = make_response(html, 200)
+    if preauth_cookie is not None:
+        auth_service.attach_preauth_csrf_cookie(response, preauth_cookie)
+    return response
+
+
+@sharing_bp.post("/api/share/view")
+def api_share_view() -> Response:
+    """Decrypt and serve verified PDF inline with narrowly scoped SAMEORIGIN framing headers."""
+    _auth_service().require_csrf()
+    raw_password = _extract_password_input()
+    _ctx, pdf_bytes, safe_pdf_name = _share_service().open_protected_view(password=raw_password)
+
+    response = send_file(
+        io.BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=False,
+        download_name=safe_pdf_name,
+        conditional=False,
+        etag=False,
+    )
+    response.headers["Content-Type"] = "application/pdf"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'none'; object-src 'self'; "
+        "frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+    )
+    return response
+
+
+@sharing_bp.post("/api/share/download")
+def api_share_download() -> Response:
+    """Decrypt and serve a permitted document strictly as a non-inline attachment download."""
+    _auth_service().require_csrf()
+    raw_password = _extract_password_input()
+    _ctx, plaintext, safe_download_name = _share_service().open_protected_download(
+        password=raw_password
+    )
+
+    response = send_file(
+        io.BytesIO(plaintext),
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=safe_download_name,
+        conditional=False,
+        etag=False,
+    )
+    response.headers["Content-Type"] = "application/octet-stream"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response

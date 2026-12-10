@@ -9,7 +9,7 @@ import unicodedata
 from typing import Iterable
 from urllib.parse import urlparse
 
-from crypto.validators import CryptXError
+from crypto.validators import CryptXError, sanitize_filename
 
 
 EMAIL_LOCAL_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
@@ -150,6 +150,14 @@ class PasswordVerificationRequiredError(CryptXError):
     code = "PASSWORD_VERIFICATION_REQUIRED"
     status_code = 403
     default_message = "Verify the original file password to unlock access."
+
+
+class InlinePreviewUnsupportedError(CryptXError):
+    """Raised when inline rendering is requested for a non-PDF or invalid-signature file."""
+
+    code = "INLINE_PREVIEW_UNSUPPORTED"
+    status_code = 415
+    default_message = "Inline browser viewing is supported only for verified PDF documents."
 
 
 def contains_control_chars(value: str) -> bool:
@@ -357,3 +365,16 @@ def resolve_expiry_timestamp(
         return epoch_to_utc_iso(target_ts)
 
     raise SharingValidationError("Unsupported expiration option. Choose 1d, 7d, 30d, or custom.")
+
+
+def is_pdf_filename(filename: str | None) -> bool:
+    """Return True only when the sanitized filename carries a .pdf extension."""
+    if not isinstance(filename, str) or not filename.strip():
+        return False
+    safe_name = sanitize_filename(filename)
+    return safe_name.lower().endswith(".pdf")
+
+
+def has_pdf_signature(content: bytes) -> bool:
+    """Return True only when decrypted content begins with the %PDF- header signature."""
+    return isinstance(content, (bytes, bytearray)) and bytes(content).startswith(b"%PDF-")

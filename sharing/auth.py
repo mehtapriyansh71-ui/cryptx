@@ -167,6 +167,10 @@ class AuthService:
         if current_session is not None:
             return compute_session_csrf_token(current_session), None
 
+        cached = getattr(g, "_cached_preauth_csrf_pair", None)
+        if cached is not None:
+            return cached
+
         existing_cookie = request.cookies.get(PREAUTH_CSRF_COOKIE, "")
         if existing_cookie:
             try:
@@ -176,13 +180,17 @@ class AuthService:
                 )
                 raw_token = data.get("t") if isinstance(data, dict) else None
                 if isinstance(raw_token, str) and raw_token:
-                    return raw_token, None
+                    result = (raw_token, None)
+                    g._cached_preauth_csrf_pair = result
+                    return result
             except (BadSignature, SignatureExpired):
                 pass
 
         raw_token, signed = self.issue_preauth_csrf()
         g._pending_preauth_csrf_cookie = signed
-        return raw_token, signed
+        result = (raw_token, signed)
+        g._cached_preauth_csrf_pair = result
+        return result
 
     def _extract_submitted_csrf(self) -> str:
         header_token = request.headers.get("X-CSRF-Token", "").strip()

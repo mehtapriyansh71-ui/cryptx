@@ -150,7 +150,7 @@
       <hr class="section-divider">
       <h3>Step 2: Enter Original File Password</h3>
       <p class="form-hint">
-        Enter the file encryption password received separately from the sender. Stage 7D verifies cryptographic authentication via <code>decrypt_package()</code>; viewing and downloading unlock in Stage 7E.
+        Enter the file encryption password received separately from the sender. Passwords and decrypted plaintext are never persisted on the server or in browser storage.
       </p>
 
       <form id="recipient-password-form" novalidate>
@@ -168,9 +168,110 @@
           </div>
         </div>
         <button type="submit" class="btn btn-primary" id="share-unlock-btn">
-          Verify File Password
+          Unlock Protected Document
         </button>
       </form>
+
+      <div
+        id="stage7e-document-panel"
+        data-allow-view="{{ 1 if access_state.allow_view else 0 }}"
+        data-allow-download="{{ 1 if access_state.allow_download else 0 }}"
+        data-is-pdf="{{ 1 if access_state.is_pdf_previewable else 0 }}"
+        data-filename="{{ access_state.filename }}"
+        {% if not access_state.password_unlocked %}hidden{% endif %}
+      >
+        <hr class="section-divider">
+        <h3>Step 3: Protected Document Access</h3>
+
+        <div class="action-row" id="stage7e-view-actions" {% if not access_state.allow_view %}hidden{% endif %}>
+          <a class="btn btn-secondary" href="/share/view">Open Dedicated Viewer Page</a>
+        </div>
+
+        <div id="stage7e-view-disabled-note" class="status-box is-warning" role="note" {% if access_state.allow_view %}hidden{% endif %}>
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+            <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+          </svg>
+          <div>
+            <span class="status-label">Viewing Disabled</span>
+            <p class="status-message">Inline document viewing is disabled by the sender for this invitation.</p>
+          </div>
+        </div>
+
+        <div id="stage7e-nonpdf-note" class="status-box is-warning" role="note" {% if not access_state.allow_view or access_state.is_pdf_previewable %}hidden{% endif %}>
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+            <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+          </svg>
+          <div>
+            <span class="status-label">PDF-Only Inline Preview</span>
+            <p class="status-message">
+              Inline browser viewing is restricted strictly to verified PDF documents carrying the <code>%PDF-</code> signature so arbitrary files never execute scripts.
+            </p>
+          </div>
+        </div>
+
+        <form id="inline-pdf-refresh-form" novalidate {% if not (access_state.allow_view and access_state.is_pdf_previewable) %}hidden{% endif %}>
+          <div class="form-group">
+            <label class="form-label" for="inline-pdf-password">Confirm File Password to Render PDF</label>
+            <div class="password-row">
+              <input
+                type="password"
+                id="inline-pdf-password"
+                class="input-control"
+                autocomplete="off"
+                required
+              >
+              <button type="button" class="toggle-visibility-btn" data-toggle-target="inline-pdf-password">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-secondary" id="inline-pdf-btn">
+            Render PDF Inline
+          </button>
+        </form>
+
+        <div id="pdf-viewer-shell" class="pdf-viewer-shell" hidden>
+          <iframe
+            id="cryptx-pdf-frame"
+            name="cryptx-pdf-frame"
+            class="pdf-viewer-frame"
+            title="Protected PDF Viewer"
+          ></iframe>
+        </div>
+
+        <form id="recipient-download-form" novalidate {% if not access_state.allow_download %}hidden{% endif %}>
+          <hr class="section-divider">
+          <div class="form-group">
+            <label class="form-label" for="recipient-download-password">Confirm File Password to Download</label>
+            <div class="password-row">
+              <input
+                type="password"
+                id="recipient-download-password"
+                class="input-control"
+                autocomplete="off"
+                required
+              >
+              <button type="button" class="toggle-visibility-btn" data-toggle-target="recipient-download-password">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-secondary" id="recipient-download-btn">
+            Download Original File
+          </button>
+        </form>
+
+        <div id="stage7e-download-disabled-note" class="status-box is-info" role="note" {% if access_state.allow_download %}hidden{% endif %}>
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+          </svg>
+          <div>
+            <span class="status-label">Downloads Disabled by Sender</span>
+            <p class="status-message">
+              Application downloads are disabled server-side. Note that view-only access cannot prevent screenshots or camera capture.
+            </p>
+          </div>
+        </div>
+      </div>
     {% endif %}
 
     <div id="share-access-banner" class="status-box" role="status" aria-live="polite" hidden>
@@ -209,5 +310,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/share_doc_viewer.js') }}"></script>
 <script src="{{ url_for('static', filename='js/share_access.js') }}"></script>
 {% endblock %}

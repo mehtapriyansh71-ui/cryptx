@@ -953,6 +953,22 @@ a:hover {
   margin: 1.5rem 0;
 }
 
+.pdf-viewer-shell {
+  margin-top: 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.pdf-viewer-frame {
+  display: block;
+  width: 100%;
+  min-height: 560px;
+  border: 0;
+  background: #0f172a;
+}
+
 /* Footer */
 .site-footer {
   border-top: 1px solid var(--border-subtle);
@@ -1029,6 +1045,10 @@ a:hover {
 
   .password-row {
     flex-direction: column;
+  }
+
+  .pdf-viewer-frame {
+    min-height: 400px;
   }
 }
 

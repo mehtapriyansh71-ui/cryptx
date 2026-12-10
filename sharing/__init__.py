@@ -19,7 +19,9 @@ from sharing.storage import LocalPrivateStorage, PrivateFileStoreService, Storag
 from sharing.validators import now_epoch
 
 
-_SHARE_PATH_RE = re.compile(r"(/share/)(?!access\b|verify-challenge\b)[A-Za-z0-9._~-]{12,}")
+_SHARE_PATH_RE = re.compile(
+    r"(?<!/api)(/share/)(?!view\b|access\b|verify-challenge\b)[A-Za-z0-9._~-]{12,}"
+)
 _QUERY_SECRET_RE = re.compile(r"([?&](?:token|code|password)=)[^&\s\"']+", re.IGNORECASE)
 _JSON_SECRET_RE = re.compile(
     r'("(?:password|token|raw_token|invitation_url)"\s*:\s*")[^"]+(")',

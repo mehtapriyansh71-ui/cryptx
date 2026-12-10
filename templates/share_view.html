@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+
+{% block title %}Protected Document Viewer — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">CryptX Secure Share · Protected Viewing Gate</span>
+  <h1>Protected Document Viewer</h1>
+  <p class="page-subtitle">
+    Decrypted PDF documents render strictly inside a same-origin container after server-side permission and AES-256-GCM verification.
+  </p>
+</div>
+
+{% if not view_state %}
+<section class="form-panel" aria-labelledby="view-unavailable-heading">
+  <h2 id="view-unavailable-heading">Document Access Denied</h2>
+  <div class="status-box is-error" role="alert">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Access Restricted</span>
+      <p class="status-message">
+        {{ page_error or "Access denied. Verify the invited email address and file password first." }}
+      </p>
+    </div>
+  </div>
+  <div class="action-row">
+    <a class="btn btn-secondary" href="/share/access">Return to Verification Gate</a>
+  </div>
+</section>
+{% else %}
+<div class="workflow-layout">
+  <section class="form-panel" aria-labelledby="viewer-heading">
+    <h2 id="viewer-heading">Document Authorization</h2>
+
+    <dl class="auth-meta-grid">
+      <div>
+        <dt>Document Name</dt>
+        <dd class="mono" id="viewer-filename">{{ view_state.filename }}</dd>
+      </div>
+      <div>
+        <dt>Sender</dt>
+        <dd class="mono">{{ view_state.sender_email }}</dd>
+      </div>
+      <div>
+        <dt>Permissions</dt>
+        <dd class="mono">
+          {% if view_state.allow_view %}View Enabled{% else %}View Disabled{% endif %} ·
+          {% if view_state.allow_download %}Download Enabled{% else %}Download Disabled{% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Unlock Window Expires (UTC)</dt>
+        <dd class="mono">{{ view_state.unlock_expires_at }}</dd>
+      </div>
+    </dl>
+
+    <hr class="section-divider">
+
+    {% if view_state.is_pdf_previewable %}
+      <h3>Inline PDF Viewer</h3>
+      <p class="form-hint">
+        CryptX does not persist file passwords or plaintext documents. Confirm the original file password to decrypt and render the PDF inside this protected frame.
+      </p>
+
+      <form id="viewer-pdf-form" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="viewer-pdf-password">Original File Password</label>
+          <div class="password-row">
+            <input
+              type="password"
+              id="viewer-pdf-password"
+              class="input-control"
+              autocomplete="off"
+              required
+            >
+            <button type="button" class="toggle-visibility-btn" data-toggle-target="viewer-pdf-password">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary" id="viewer-pdf-btn">
+          Render Protected PDF
+        </button>
+      </form>
+
+      <div id="pdf-viewer-shell" class="pdf-viewer-shell" hidden>
+        <iframe
+          id="cryptx-pdf-frame"
+          name="cryptx-pdf-frame"
+          class="pdf-viewer-frame"
+          title="Protected PDF Viewer"
+        ></iframe>
+      </div>
+    {% else %}
+      <div class="status-box is-warning" role="status">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+          <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+        </svg>
+        <div>
+          <span class="status-label">Inline Preview Restricted to PDF</span>
+          <p class="status-message">
+            Inline browser rendering is limited strictly to verified <code>.pdf</code> files carrying the <code>%PDF-</code> signature so arbitrary files cannot execute scripts in your browser.
+          </p>
+        </div>
+      </div>
+    {% endif %}
+
+    {% if view_state.allow_download %}
+      <hr class="section-divider">
+      <h3>Permitted File Download</h3>
+      <p class="form-hint">Confirm the original file password to download the authenticated original file.</p>
+      <form id="viewer-download-form" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="viewer-download-password">Original File Password</label>
+          <div class="password-row">
+            <input
+              type="password"
+              id="viewer-download-password"
+              class="input-control"
+              autocomplete="off"
+              required
+            >
+            <button type="button" class="toggle-visibility-btn" data-toggle-target="viewer-download-password">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-secondary" id="viewer-download-btn">
+          Download Original File
+        </button>
+      </form>
+    {% else %}
+      <hr class="section-divider">
+      <div class="status-box is-info" role="note">
+        <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+        </svg>
+        <div>
+          <span class="status-label">Downloads Disabled by Sender</span>
+          <p class="status-message">
+            Application-provided file downloads are disabled server-side for this invitation. View-only controls cannot prevent screenshots, photographs, or local display capture.
+          </p>
+        </div>
+      </div>
+    {% endif %}
+
+    <div id="share-view-banner" class="status-box" role="status" aria-live="polite" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label" id="share-view-label">Status</span>
+        <p class="status-message" id="share-view-message"></p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side-panel" aria-label="Document security controls">
+    <div class="card">
+      <h2 class="card-title">Browser Protection</h2>
+      <ul class="rule-list">
+        <li class="rule-item">
+          <span class="rule-badge">[PDF]</span>
+          <span>Only sanitized <code>.pdf</code> files with a verified <code>%PDF-</code> signature render inline.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[HDR]</span>
+          <span>PDF streams use <code>no-store</code>, <code>nosniff</code>, <code>no-referrer</code>, and same-origin framing only.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[LIVE]</span>
+          <span>Sender revocation or expiry immediately blocks both viewing and downloading.</span>
+        </li>
+      </ul>
+    </div>
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/share_doc_viewer.js') }}"></script>
+<script src="{{ url_for('static', filename='js/share_view.js') }}"></script>
+{% endblock %}

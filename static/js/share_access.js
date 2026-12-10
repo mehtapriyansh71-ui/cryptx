@@ -5,11 +5,13 @@
     window.history.replaceState({}, document.title, "/share/access");
   }
 
+  var viewer = window.CryptXShareViewer;
   var banner = document.getElementById("share-access-banner");
   var bannerLabel = document.getElementById("share-access-label");
   var bannerMsg = document.getElementById("share-access-message");
 
   function getCsrfToken() {
+    if (viewer) return viewer.getCsrfToken();
     var meta = document.querySelector('meta[name="csrf-token"]');
     return meta ? meta.getAttribute("content") || "" : "";
   }
@@ -48,15 +50,35 @@
     return data;
   }
 
-  document.querySelectorAll("[data-toggle-target]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var target = document.getElementById(btn.getAttribute("data-toggle-target"));
-      if (!target) return;
-      var show = target.type === "password";
-      target.type = show ? "text" : "password";
-      btn.textContent = show ? "Hide" : "Show";
-    });
-  });
+  if (viewer) {
+    viewer.wirePasswordToggles(document);
+  }
+
+  function revealDocumentPanel(data) {
+    var panel = document.getElementById("stage7e-document-panel");
+    if (!panel) return;
+    panel.hidden = false;
+    panel.setAttribute("data-allow-view", data.allow_view ? "1" : "0");
+    panel.setAttribute("data-allow-download", data.allow_download ? "1" : "0");
+    panel.setAttribute("data-is-pdf", data.is_pdf_previewable ? "1" : "0");
+    if (data.filename) {
+      panel.setAttribute("data-filename", data.filename);
+    }
+
+    var viewActions = document.getElementById("stage7e-view-actions");
+    var viewDisabledNote = document.getElementById("stage7e-view-disabled-note");
+    var nonPdfNote = document.getElementById("stage7e-nonpdf-note");
+    var refreshForm = document.getElementById("inline-pdf-refresh-form");
+    var dlForm = document.getElementById("recipient-download-form");
+    var dlDisabledNote = document.getElementById("stage7e-download-disabled-note");
+
+    if (viewActions) viewActions.hidden = !data.allow_view;
+    if (viewDisabledNote) viewDisabledNote.hidden = Boolean(data.allow_view);
+    if (nonPdfNote) nonPdfNote.hidden = !data.allow_view || Boolean(data.is_pdf_previewable);
+    if (refreshForm) refreshForm.hidden = !(data.allow_view && data.is_pdf_previewable);
+    if (dlForm) dlForm.hidden = !data.allow_download;
+    if (dlDisabledNote) dlDisabledNote.hidden = Boolean(data.allow_download);
+  }
 
   var signedInBtn = document.getElementById("verify-signed-in-btn");
   if (signedInBtn) {
@@ -157,9 +179,77 @@
         var data = await postJson("/api/share/verify-password", { password: pw });
         var stateEl = document.getElementById("recipient-verify-state");
         if (stateEl) stateEl.textContent = "Email + File Password Verified";
-        showStatus("is-success", "Password Verified", data.message);
+        revealDocumentPanel(data);
+        if (viewer && data.allow_view && data.is_pdf_previewable) {
+          viewer.submitPdfFrameForm("cryptx-pdf-frame", pw);
+          showStatus("is-success", "Document Unlocked", "Password verified. Protected PDF opened inline.");
+        } else if (viewer && !data.allow_view && data.allow_download) {
+          var saved = await viewer.requestProtectedDownload(pw, data.filename);
+          showStatus("is-success", "Download Ready", "Password verified. Downloaded " + saved + ".");
+        } else {
+          showStatus("is-success", "Password Verified", data.message);
+        }
       } catch (err) {
         showStatus("is-error", err.code, err.message);
+      } finally {
+        if (pwEl) {
+          pwEl.value = "";
+          pwEl.type = "password";
+        }
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  var inlinePdfForm = document.getElementById("inline-pdf-refresh-form");
+  if (inlinePdfForm) {
+    inlinePdfForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var pwEl = document.getElementById("inline-pdf-password");
+      var btn = document.getElementById("inline-pdf-btn");
+      var pw = pwEl ? pwEl.value : "";
+      if (!pw) {
+        showStatus("is-error", "Password Required", "Confirm the original file password.");
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        if (viewer) {
+          viewer.submitPdfFrameForm("cryptx-pdf-frame", pw);
+          showStatus("is-success", "PDF Rendered", "Protected PDF requested inside same-origin viewer.");
+        }
+      } finally {
+        if (pwEl) {
+          pwEl.value = "";
+          pwEl.type = "password";
+        }
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  var dlForm = document.getElementById("recipient-download-form");
+  if (dlForm) {
+    dlForm.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      var pwEl = document.getElementById("recipient-download-password");
+      var btn = document.getElementById("recipient-download-btn");
+      var panel = document.getElementById("stage7e-document-panel");
+      var fallbackName = panel ? panel.getAttribute("data-filename") || "document" : "document";
+      var pw = pwEl ? pwEl.value : "";
+      if (!pw) {
+        showStatus("is-error", "Password Required", "Confirm the original file password to download.");
+        return;
+      }
+      if (btn) btn.disabled = true;
+      showStatus("is-info", "Decrypting", "Verifying authorization and preparing attachment download...");
+      try {
+        if (viewer) {
+          var savedName = await viewer.requestProtectedDownload(pw, fallbackName);
+          showStatus("is-success", "Download Ready", "Decrypted file downloaded safely as " + savedName + ".");
+        }
+      } catch (err) {
+        showStatus("is-error", err.code || "DOWNLOAD_FAILED", err.message);
       } finally {
         if (pwEl) {
           pwEl.value = "";

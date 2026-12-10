@@ -8,8 +8,8 @@ from typing import Any, BinaryIO, Callable, Sequence
 from flask import Flask, Response, g, request
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from crypto import MAX_PACKAGE_BYTES, decrypt_package
-from crypto.validators import CryptXError, DecryptionFailedError
+from crypto import MAX_PACKAGE_BYTES, MAX_PLAINTEXT_BYTES, decrypt_package, sanitize_filename
+from crypto.validators import CryptXError, DecryptionFailedError, FileTooLargeError
 from sharing.email_service import EmailTransport, TransactionalEmailDispatcher
 from sharing.models import (
     IdentityRepository,
@@ -24,10 +24,14 @@ from sharing.storage import PrivateFileStoreService, StorageBackend
 from sharing.validators import (
     AccessDeniedError,
     AuthenticationRequiredError,
+    InlinePreviewUnsupportedError,
     InvitationUnavailableError,
     MailConfigurationError,
+    PasswordVerificationRequiredError,
     SharingValidationError,
     epoch_to_utc_iso,
+    has_pdf_signature,
+    is_pdf_filename,
     normalize_email,
     normalize_verification_code,
     now_epoch,
@@ -445,17 +449,18 @@ class ShareService:
         share_id: str | None = None,
         require_verified_grant: bool = False,
         require_password_unlocked: bool = False,
+        require_permission: str | None = None,
     ) -> EvaluatedShareContext:
         """
         Enforce all 8 server-side authorization invariants on every request:
         1. Valid invitation reference (context cookie or explicit share_id).
         2. Not revoked and not failed-delivery.
         3. Server UTC time < invitation expiry.
-        4. Stored file exists, is active, and private object exists on disk.
-        5. Recipient email verified grant exists (if required).
-        6. Signed-in account identity matches invited email / grant session (never allowing hijacking).
-        7. Short-lived file password check active (if required).
-        8. Caller checks session/CSRF separately at route boundary.
+        4. Current browser session (if presented/bound) is valid and active.
+        5. Recipient email verified grant exists and is unexpired (if required).
+        6. Stored file exists, is active, and encrypted package object exists on disk.
+        7. Short-lived file password verification unlock is active (if required).
+        8. Requested capability permission ('view' or 'download') is enabled.
         """
         target_share_id = share_id or self.read_share_context_id()
         if not target_share_id:
@@ -467,31 +472,68 @@ class ShareService:
         inv, stored_file, owner = bundle
 
         now_ts = self.clock()
+        inv_expired = now_ts >= utc_iso_to_epoch(inv.expires_at)
+        is_inv_revoked = inv.revoked_at is not None or inv.invitation_status == "revoked"
         is_inv_dead = (
-            inv.revoked_at is not None
-            or inv.invitation_status in {"revoked", "expired", "delivery_failed"}
-            or now_ts >= utc_iso_to_epoch(inv.expires_at)
+            inv_expired
+            or is_inv_revoked
+            or inv.invitation_status in {"expired", "delivery_failed"}
         )
+        object_exists = self.storage.exists(stored_file.encrypted_storage_key)
         is_file_dead = (
             stored_file.storage_status != "active"
             or stored_file.deleted_at is not None
-            or not self.storage.exists(stored_file.encrypted_storage_key)
+            or not object_exists
         )
+        current_user: User | None = getattr(g, "current_user", None)
+        current_session: UserSession | None = getattr(g, "current_session", None)
+        actor_email = current_user.email if current_user is not None else inv.recipient_email
+
         if is_inv_dead or is_file_dead:
+            if require_verified_grant or require_password_unlocked or require_permission is not None:
+                if is_inv_revoked:
+                    reason_code = "INVITATION_REVOKED"
+                elif inv_expired or inv.invitation_status == "expired":
+                    reason_code = "INVITATION_EXPIRED"
+                elif not object_exists:
+                    reason_code = "STORAGE_OBJECT_MISSING"
+                elif stored_file.storage_status != "active" or stored_file.deleted_at is not None:
+                    reason_code = "FILE_INACTIVE"
+                else:
+                    reason_code = "INVITATION_UNAVAILABLE"
+                self.share_repo.record_access_event(
+                    share_id=inv.id,
+                    file_id=stored_file.id,
+                    actor_email=actor_email,
+                    event_type="ACCESS_DENIED",
+                    outcome="failure",
+                    reason_code=reason_code,
+                )
             raise InvitationUnavailableError()
 
+        has_invalid_session = bool(getattr(g, "clear_invalid_session_cookie", False))
         raw_grant_token = request.cookies.get(RECIPIENT_GRANT_COOKIE, "").strip()
         grant = (
             self.share_repo.resolve_recipient_grant(
                 raw_grant_token,
                 expected_share_id=inv.id,
             )
-            if raw_grant_token
+            if (raw_grant_token and not has_invalid_session)
             else None
         )
 
-        current_user: User | None = getattr(g, "current_user", None)
-        current_session: UserSession | None = getattr(g, "current_session", None)
+        if has_invalid_session and require_verified_grant:
+            self.share_repo.record_access_event(
+                share_id=inv.id,
+                file_id=stored_file.id,
+                actor_email=None,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="INVALID_OR_REVOKED_SESSION",
+            )
+            raise AccessDeniedError(
+                "Your session is invalid or has been revoked. Please sign in and verify access again."
+            )
 
         if grant is not None:
             if grant.file_id != stored_file.id or grant.recipient_email != inv.recipient_email:
@@ -502,10 +544,13 @@ class ShareService:
                     or current_user is None
                     or current_session.id != grant.auth_session_id
                     or current_user.email != inv.recipient_email
+                    or current_user.account_status != "active"
                     or not current_user.email_verified
                 ):
                     grant = None
-            elif current_user is not None and current_user.email != inv.recipient_email:
+            elif current_user is not None and (
+                current_user.email != inv.recipient_email or current_user.account_status != "active"
+            ):
                 # Never let a different signed-in browser user use another recipient's grant cookie.
                 grant = None
 
@@ -525,9 +570,37 @@ class ShareService:
             pw_unlocked = now_ts < utc_iso_to_epoch(grant.password_unlock_expires_at)
 
         if require_password_unlocked and not pw_unlocked:
-            from sharing.validators import PasswordVerificationRequiredError
-
+            self.share_repo.record_access_event(
+                share_id=inv.id,
+                file_id=stored_file.id,
+                actor_email=grant.recipient_email if grant is not None else actor_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="PASSWORD_VERIFICATION_REQUIRED",
+            )
             raise PasswordVerificationRequiredError()
+
+        if require_permission == "view" and not inv.allow_view:
+            self.share_repo.record_access_event(
+                share_id=inv.id,
+                file_id=stored_file.id,
+                actor_email=grant.recipient_email if grant is not None else actor_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="VIEW_DISABLED",
+            )
+            raise AccessDeniedError("Viewing is disabled for this shared document.")
+
+        if require_permission == "download" and not inv.allow_download:
+            self.share_repo.record_access_event(
+                share_id=inv.id,
+                file_id=stored_file.id,
+                actor_email=grant.recipient_email if grant is not None else actor_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="DOWNLOAD_DISABLED",
+            )
+            raise AccessDeniedError("Downloading is disabled for this shared document.")
 
         return EvaluatedShareContext(
             invitation=inv,
@@ -759,3 +832,163 @@ class ShareService:
             email_verified=True,
             password_unlocked=True,
         )
+
+    def verify_view_page_access(self, *, share_id: str | None = None) -> EvaluatedShareContext:
+        """Revalidate all authorization invariants before rendering the viewer page shell."""
+        return self.evaluate_share_access(
+            share_id=share_id,
+            require_verified_grant=True,
+            require_password_unlocked=True,
+            require_permission="view",
+        )
+
+    def _decrypt_authorized_payload(
+        self,
+        ctx: EvaluatedShareContext,
+        password: str | None,
+    ) -> tuple[bytes, str]:
+        """Decrypt bounded .cryptx package strictly on demand without persisting secrets."""
+        assert ctx.grant is not None
+        if not isinstance(password, str) or not password:
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="INVALID_PASSWORD",
+            )
+            raise DecryptionFailedError()
+
+        window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+        self.identity_repo.check_and_record_rate_limit(
+            ((f"share_access_pw:{ctx.invitation.id}", 30, window),)
+        )
+
+        try:
+            package_bytes = self.storage.get_object(
+                ctx.stored_file.encrypted_storage_key,
+                max_bytes=MAX_PACKAGE_BYTES,
+            )
+        except CryptXError as exc:
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code=exc.code,
+            )
+            raise InvitationUnavailableError() from exc
+
+        try:
+            result = decrypt_package(package_bytes=package_bytes, password_bytes=password)
+        except CryptXError as exc:
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code=exc.code,
+            )
+            raise DecryptionFailedError() from exc
+
+        plaintext = result.plaintext
+        safe_dec_name = sanitize_filename(result.filename)
+        del result
+        del password
+
+        if len(plaintext) > MAX_PLAINTEXT_BYTES:
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="FILE_TOO_LARGE",
+            )
+            raise FileTooLargeError("Decrypted file exceeds the maximum allowed 20 MiB limit.")
+
+        return plaintext, safe_dec_name
+
+    def open_protected_view(
+        self,
+        *,
+        password: str | None,
+        share_id: str | None = None,
+    ) -> tuple[EvaluatedShareContext, bytes, str]:
+        """Authorize inline view, enforce PDF-only extension + %PDF- signature, and log access."""
+        ctx = self.evaluate_share_access(
+            share_id=share_id,
+            require_verified_grant=True,
+            require_password_unlocked=True,
+            require_permission="view",
+        )
+        assert ctx.grant is not None
+
+        safe_stored_name = sanitize_filename(ctx.stored_file.original_filename)
+        if not is_pdf_filename(safe_stored_name):
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="INLINE_PREVIEW_NON_PDF",
+            )
+            raise InlinePreviewUnsupportedError()
+
+        plaintext, safe_dec_name = self._decrypt_authorized_payload(ctx, password)
+        if not is_pdf_filename(safe_dec_name) or not has_pdf_signature(plaintext):
+            del plaintext
+            self.share_repo.record_access_event(
+                share_id=ctx.invitation.id,
+                file_id=ctx.stored_file.id,
+                actor_email=ctx.grant.recipient_email,
+                event_type="ACCESS_DENIED",
+                outcome="failure",
+                reason_code="INVALID_PDF_SIGNATURE",
+            )
+            raise InlinePreviewUnsupportedError(
+                "Inline browser viewing rejected: decrypted content does not carry a valid %PDF- signature."
+            )
+
+        self.share_repo.record_access_event(
+            share_id=ctx.invitation.id,
+            file_id=ctx.stored_file.id,
+            actor_email=ctx.grant.recipient_email,
+            event_type="VIEW_GRANTED",
+            outcome="success",
+            reason_code=None,
+        )
+        return ctx, plaintext, safe_dec_name
+
+    def open_protected_download(
+        self,
+        *,
+        password: str | None,
+        share_id: str | None = None,
+    ) -> tuple[EvaluatedShareContext, bytes, str]:
+        """Authorize permitted download, decrypt package bounded, and record audit event."""
+        ctx = self.evaluate_share_access(
+            share_id=share_id,
+            require_verified_grant=True,
+            require_password_unlocked=True,
+            require_permission="download",
+        )
+        assert ctx.grant is not None
+
+        plaintext, safe_dec_name = self._decrypt_authorized_payload(ctx, password)
+        safe_stored_name = sanitize_filename(ctx.stored_file.original_filename)
+        download_name = safe_dec_name or safe_stored_name
+
+        self.share_repo.record_access_event(
+            share_id=ctx.invitation.id,
+            file_id=ctx.stored_file.id,
+            actor_email=ctx.grant.recipient_email,
+            event_type="DOWNLOAD_INITIATED",
+            outcome="success",
+            reason_code=None,
+        )
+        return ctx, plaintext, download_name

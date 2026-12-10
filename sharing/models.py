@@ -1180,6 +1180,14 @@ class IdentityRepository:
                     current["absolute_expires_at"],
                 ),
             )
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET auth_session_id = ?
+                WHERE auth_session_id = ? AND revoked_at IS NULL
+                """,
+                (new_session_id, current_session_id),
+            )
             new_row = conn.execute(
                 "SELECT * FROM user_sessions WHERE id = ?",
                 (new_session_id,),
@@ -1188,7 +1196,7 @@ class IdentityRepository:
         return _row_to_session(new_row), raw_token
 
     def revoke_session(self, session_id: str) -> bool:
-        """Revoke a single session server-side."""
+        """Revoke a single session server-side alongside any session-bound share grants."""
         self.db.ensure_initialized()
         now_iso = epoch_to_utc_iso(self.clock())
         with self.db.transaction() as conn:
@@ -1196,13 +1204,30 @@ class IdentityRepository:
                 "UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
                 (now_iso, session_id),
             )
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET revoked_at = COALESCE(revoked_at, ?)
+                WHERE auth_session_id = ? AND revoked_at IS NULL
+                """,
+                (now_iso, session_id),
+            )
             return result.rowcount > 0
 
     def revoke_all_user_sessions(self, user_id: str) -> int:
-        """Revoke every active session belonging to a user."""
+        """Revoke every active session belonging to a user and bound recipient grants."""
         self.db.ensure_initialized()
         now_iso = epoch_to_utc_iso(self.clock())
         with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE recipient_access_grants
+                SET revoked_at = COALESCE(revoked_at, ?)
+                WHERE revoked_at IS NULL
+                  AND auth_session_id IN (SELECT id FROM user_sessions WHERE user_id = ?)
+                """,
+                (now_iso, user_id),
+            )
             result = conn.execute(
                 "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
                 (now_iso, user_id),
