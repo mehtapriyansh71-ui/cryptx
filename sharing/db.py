@@ -1,0 +1,238 @@
+"""SQLite database management, connection hardening, and ordered schema migrations."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import os
+import sqlite3
+from typing import Callable, Iterator
+
+from sharing.validators import now_epoch, utc_now_iso
+
+
+@dataclass(frozen=True)
+class Migration:
+    """Ordered, idempotent database schema migration step."""
+
+    version: int
+    name: str
+    statements: tuple[str, ...]
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        version=1,
+        name="stage7b_identity_sessions_challenges_ratelimits_outbox",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
+                created_at TEXT NOT NULL,
+                last_login_at TEXT,
+                account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'suspended'))
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                session_token_hash TEXT NOT NULL UNIQUE,
+                csrf_secret TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                last_rotated_at TEXT NOT NULL,
+                idle_expires_at TEXT NOT NULL,
+                absolute_expires_at TEXT NOT NULL,
+                revoked_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id
+            ON user_sessions(user_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_abs_exp
+            ON user_sessions(absolute_expires_at)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS email_verification_challenges (
+                id TEXT PRIMARY KEY,
+                purpose TEXT NOT NULL CHECK (purpose IN ('account_auth', 'recipient_verify')),
+                user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+                target_email TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                code_hash TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+                consumed_at TEXT,
+                invalidated_reason TEXT
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_challenges_purpose_email
+            ON email_verification_challenges(purpose, target_email)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_challenges_expires
+            ON email_verification_challenges(expires_at)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS email_outbox (
+                id TEXT PRIMARY KEY,
+                challenge_id TEXT REFERENCES email_verification_challenges(id) ON DELETE SET NULL,
+                email_type TEXT NOT NULL CHECK (
+                    email_type IN ('auth_verification', 'share_invitation', 'recipient_verification')
+                ),
+                recipient_email TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('pending', 'delivered', 'failed', 'cancelled')
+                ),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts > 0),
+                last_error TEXT,
+                next_retry_at TEXT,
+                transport_name TEXT,
+                transport_message_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                delivered_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_email_outbox_status_retry
+            ON email_outbox(status, next_retry_at)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS rate_limit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_key TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_rate_limit_scope_created
+            ON rate_limit_events(scope_key, created_at)
+            """,
+        ),
+    ),
+)
+
+
+class DatabaseManager:
+    """SQLite database connection factory and ordered schema migration runner."""
+
+    def __init__(self, db_path: str, clock: Callable[[], float] = now_epoch) -> None:
+        self.db_path = os.path.abspath(db_path)
+        self.clock = clock
+        self._initialized = False
+
+    def ensure_parent_dir(self) -> None:
+        """Create parent directory for the SQLite file if needed."""
+        parent = os.path.dirname(self.db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+    def connect(self) -> sqlite3.Connection:
+        """Open a hardened SQLite connection enforcing foreign keys and busy timeout."""
+        self.ensure_parent_dir()
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=5.0,
+            isolation_level=None,
+            detect_types=0,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+        except sqlite3.DatabaseError:
+            pass
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Yield a hardened SQLite connection and guarantee deterministic closure."""
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self, conn: sqlite3.Connection | None = None) -> Iterator[sqlite3.Connection]:
+        """Run an explicit IMMEDIATE transaction and roll back on any failure."""
+        if conn is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            return
+
+        with self.connection() as owned_conn:
+            owned_conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield owned_conn
+                owned_conn.execute("COMMIT")
+            except Exception:
+                if owned_conn.in_transaction:
+                    owned_conn.execute("ROLLBACK")
+                raise
+
+    def initialize(self) -> list[int]:
+        """Apply pending ordered migrations without dropping or altering existing data."""
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+            applied_versions = {int(row["version"]) for row in rows}
+            newly_applied: list[int] = []
+
+            for migration in sorted(MIGRATIONS, key=lambda item: item.version):
+                if migration.version in applied_versions:
+                    continue
+                for statement in migration.statements:
+                    conn.execute(statement)
+                conn.execute(
+                    """
+                    INSERT INTO schema_migrations (version, name, applied_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (migration.version, migration.name, utc_now_iso(self.clock)),
+                )
+                newly_applied.append(migration.version)
+
+        self._initialized = True
+        return newly_applied
+
+    def ensure_initialized(self) -> None:
+        """Idempotently initialize schema if this manager instance has not run yet."""
+        if not self._initialized:
+            self.initialize()
+
+    def get_applied_migrations(self) -> list[tuple[int, str, str]]:
+        """Return all applied migration records ordered by version."""
+        self.ensure_initialized()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"
+            ).fetchall()
+            return [(int(row["version"]), str(row["name"]), str(row["applied_at"])) for row in rows]

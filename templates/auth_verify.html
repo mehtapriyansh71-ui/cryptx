@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Confirm Email Verification — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">Email Challenge Confirmation</span>
+  <h1>Confirm Email Verification</h1>
+  <p class="page-subtitle">
+    Confirm verification below to sign in. Automated link previews never consume your single-use verification token until you submit this form.
+  </p>
+</div>
+
+<section class="form-panel" aria-labelledby="confirm-verify-heading">
+  <h2 id="confirm-verify-heading">Complete Sign-In</h2>
+
+  {% if candidate_token %}
+  <form id="auth-link-confirm-form" data-token="{{ candidate_token }}" novalidate>
+    <p class="form-hint">
+      Click the button below to consume your one-time verification token and establish a verified CryptX session.
+    </p>
+    <div class="action-row">
+      <button type="submit" class="btn btn-primary" id="confirm-link-btn">
+        Verify Email &amp; Sign In
+      </button>
+      <a class="btn btn-ghost" href="{{ url_for('sharing.auth_page') }}">Back to Sign In</a>
+    </div>
+  </form>
+  {% else %}
+  <div class="status-box is-error" role="alert">
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+    </svg>
+    <div>
+      <span class="status-label">Missing Verification Token</span>
+      <p class="status-message">
+        This verification link does not include a token. Return to <a href="{{ url_for('sharing.auth_page') }}">Sign In</a> to request a fresh email link or enter your 8-character code.
+      </p>
+    </div>
+  </div>
+  {% endif %}
+
+  <div id="auth-status-banner" class="status-box" role="status" aria-live="polite" hidden>
+    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/>
+      <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+    </svg>
+    <div>
+      <span class="status-label" id="auth-status-label">Status</span>
+      <p class="status-message" id="auth-status-message"></p>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
+{% endblock %}

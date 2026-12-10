@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+
+{% block title %}Account &amp; Email Sign-In — CryptX{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <span class="eyebrow">Passwordless Email Identity · Stage 7B</span>
+  <h1>{% if current_user %}Your Verified Account{% else %}Sign In or Register with Email{% endif %}</h1>
+  <p class="page-subtitle">
+    CryptX uses single-use expiring verification challenges instead of stored account passwords. All sessions are tracked server-side with hardened cookies and session-bound CSRF tokens.
+  </p>
+</div>
+
+<div class="workflow-layout">
+  <section class="form-panel" aria-labelledby="auth-panel-heading">
+    {% if page_error %}
+    <div class="status-box is-error" role="alert">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 8v5m0 3.5h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Authentication Notice</span>
+        <p class="status-message">{{ page_error }}</p>
+      </div>
+    </div>
+    {% endif %}
+
+    {% if current_user and current_session %}
+    <h2 id="auth-panel-heading">Active Verified Session</h2>
+    <p class="form-hint">
+      Signed in with a verified email address. Sessions enforce both idle inactivity timeouts and an absolute maximum lifetime.
+    </p>
+
+    <dl class="auth-meta-grid">
+      <div>
+        <dt>Verified Email</dt>
+        <dd class="mono" id="session-user-email">{{ current_user.email }}</dd>
+      </div>
+      <div>
+        <dt>Account Status</dt>
+        <dd class="mono">{{ current_user.account_status }}</dd>
+      </div>
+      <div>
+        <dt>Session Last Rotated</dt>
+        <dd class="mono" id="session-rotated-at">{{ current_session.last_rotated_at }}</dd>
+      </div>
+      <div>
+        <dt>Idle Timeout (UTC)</dt>
+        <dd class="mono" id="session-idle-at">{{ current_session.idle_expires_at }}</dd>
+      </div>
+      <div>
+        <dt>Absolute Ceiling (UTC)</dt>
+        <dd class="mono" id="session-abs-at">{{ current_session.absolute_expires_at }}</dd>
+      </div>
+    </dl>
+
+    <div class="action-row">
+      <button type="button" class="btn btn-secondary" id="rotate-session-btn">
+        Rotate Session Token
+      </button>
+      <button type="button" class="btn btn-primary" id="logout-btn">
+        Sign Out &amp; Revoke Session
+      </button>
+    </div>
+    {% else %}
+    <h2 id="auth-panel-heading">Step 1: Request One-Time Verification</h2>
+
+    {% if mail_mode == "unconfigured" %}
+    <div class="status-box is-warning" role="status">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 16H3L12 3z"/>
+        <path stroke-linecap="round" d="M12 9v4m0 3.5h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Email Transport Not Configured</span>
+        <p class="status-message">
+          Configure <code>SMTP_*</code> environment variables (or set <code>CRYPTX_DEV_LOCAL_MAILBOX=1</code> in local development) before requesting verification emails. CryptX will not report simulated email delivery.
+        </p>
+      </div>
+    </div>
+    {% elif mail_mode == "dev_outbox" %}
+    <div class="status-box is-info" role="status">
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label">Local Development Mailbox Active</span>
+        <p class="status-message">
+          SMTP is not configured; messages are written to the local <code>dev_outbox/</code> folder on this computer only and no real emails leave this host.
+        </p>
+      </div>
+    </div>
+    {% endif %}
+
+    <form id="auth-request-form" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="auth-email-input">Email Address</label>
+        <input
+          type="email"
+          id="auth-email-input"
+          name="email"
+          class="input-control"
+          autocomplete="email"
+          maxlength="254"
+          placeholder="you@example.com"
+          required
+        >
+        <p class="form-hint">
+          Works identically for new and returning users without disclosing whether an account already exists.
+        </p>
+      </div>
+      <button type="submit" class="btn btn-primary" id="request-link-btn">
+        Send Verification Link &amp; Code
+      </button>
+    </form>
+
+    <hr class="section-divider">
+
+    <h2>Step 2: Enter Verification Code</h2>
+    <p class="form-hint">
+      Click the link in your email or enter your email address and 8-character one-time code below (maximum 5 attempts).
+    </p>
+    <form id="auth-code-form" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="verify-email-input">Email Address</label>
+        <input
+          type="email"
+          id="verify-email-input"
+          name="email"
+          class="input-control"
+          autocomplete="email"
+          maxlength="254"
+          placeholder="you@example.com"
+          required
+        >
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="verify-code-input">8-Character Verification Code</label>
+        <input
+          type="text"
+          id="verify-code-input"
+          name="code"
+          class="input-control mono"
+          autocomplete="one-time-code"
+          maxlength="32"
+          placeholder="ABCD2345"
+          required
+        >
+      </div>
+      <button type="submit" class="btn btn-secondary" id="verify-code-btn">
+        Verify &amp; Sign In
+      </button>
+    </form>
+    {% endif %}
+
+    <div id="auth-status-banner" class="status-box" role="status" aria-live="polite" hidden>
+      <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+      </svg>
+      <div>
+        <span class="status-label" id="auth-status-label">Status</span>
+        <p class="status-message" id="auth-status-message"></p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side-panel" aria-label="Identity security model">
+    <div class="card">
+      <h2 class="card-title">Security Guarantees</h2>
+      <ul class="rule-list">
+        <li class="rule-item">
+          <span class="rule-badge">[HASH]</span>
+          <span>Only cryptographic digests of session tokens and challenges are saved in SQLite.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[1-USE]</span>
+          <span>Verification links and codes are single-use, purpose-bound, email-bound, and expiring.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[RATE]</span>
+          <span>Persistent sliding-window rate limits restrict verification floods across restarts.</span>
+        </li>
+        <li class="rule-item">
+          <span class="rule-badge">[CSRF]</span>
+          <span>Cookies use <code>HttpOnly</code> and <code>SameSite=Lax</code> alongside session-bound CSRF validation.</span>
+        </li>
+      </ul>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
+{% endblock %}

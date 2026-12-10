@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from typing import BinaryIO
+from typing import Any, BinaryIO, Callable, Mapping
 
 from flask import (
     Flask,
@@ -16,7 +16,8 @@ from flask import (
 )
 from werkzeug.exceptions import BadRequest, HTTPException, MethodNotAllowed, RequestEntityTooLarge
 
-from config import Config
+from config import Config, env_sharing_settings
+from sharing import EmailTransport, init_sharing_identity, now_epoch
 from crypto import (
     CryptXError,
     FileTooLargeError,
@@ -108,10 +109,25 @@ def _binary_attachment_response(payload: bytes, download_name: str) -> Response:
     return response
 
 
-def create_app(config_object: type[Config] = Config) -> Flask:
+def create_app(
+    config_object: type[Config] = Config,
+    test_config: Mapping[str, Any] | None = None,
+    *,
+    sharing_clock: Callable[[], float] = now_epoch,
+    transport_override: EmailTransport | None = None,
+) -> Flask:
     """Create and configure the CryptX Flask application."""
     app = Flask(__name__)
     app.config.from_object(config_object)
+    if config_object is Config:
+        app.config.update(env_sharing_settings())
+    if test_config is not None:
+        app.config.update(test_config)
+    init_sharing_identity(
+        app,
+        clock=sharing_clock,
+        transport_override=transport_override,
+    )
 
     @app.after_request
     def apply_security_headers(response: Response) -> Response:
@@ -268,6 +284,7 @@ app = create_app()
 
 
 if __name__ == "__main__":
+    app.extensions["cryptx_db"].initialize()
     app.run(
         host=app.config["HOST"],
         port=app.config["PORT"],

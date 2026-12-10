@@ -18,6 +18,17 @@ htmlcov/
 # Environment & local secrets
 .env
 .env.*
+!.env.example
+
+# Local runtime state, databases, private storage, and dev mail outbox
+instance/
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+dev_outbox/
+cryptx_storage/
 
 # Temporary files, uploads & generated samples
 tmp/

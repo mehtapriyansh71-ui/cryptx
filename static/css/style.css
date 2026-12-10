@@ -908,6 +908,50 @@ a:hover {
   font-family: var(--font-mono);
 }
 
+/* Identity & Session Metadata */
+.auth-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+  margin: 1rem 0 1.25rem;
+}
+
+.auth-meta-grid > div {
+  padding: 0.75rem 0.9rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.auth-meta-grid dt {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-bottom: 0.25rem;
+}
+
+.auth-meta-grid dd {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.section-divider {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.5rem 0;
+}
+
 /* Footer */
 .site-footer {
   border-top: 1px solid var(--border-subtle);
@@ -975,7 +1019,8 @@ a:hover {
 
   .steps-grid,
   .checkbox-grid,
-  .result-grid {
+  .result-grid,
+  .auth-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

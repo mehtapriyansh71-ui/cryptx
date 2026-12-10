@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token or '' }}">
   <title>{% block title %}CryptX — Secure File Protection{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/cryptx-logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -47,6 +48,11 @@
           </li>
           <li>
             <a class="nav-link {% if active_page == 'about' %}is-active{% endif %}" href="{{ url_for('about_page') }}" {% if active_page == 'about' %}aria-current="page"{% endif %}>About</a>
+          </li>
+          <li>
+            <a class="nav-link {% if active_page == 'auth' %}is-active{% endif %}" href="{{ url_for('sharing.auth_page') }}" {% if active_page == 'auth' %}aria-current="page"{% endif %}>
+              {% if current_user %}Account{% else %}Sign In{% endif %}
+            </a>
           </li>
         </ul>
       </nav>
