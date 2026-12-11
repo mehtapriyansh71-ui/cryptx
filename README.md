@@ -1,86 +1,197 @@
-# CryptX — Secure File Protection and Integrity Verification System
+# CryptX — Secure File Protection, Verification & Access-Controlled File Sharing
 
-**CryptX** is a local web application that protects files up to **20 MiB** using password-based **Argon2id** key derivation and **AES-256-GCM** authenticated encryption, paired with an educational **CS35 Discrete Mathematical Structures Math Lab**.
+**CryptX** is a Python/Flask web application that combines two clear capabilities:
 
----
-
-## Project Objectives
-
-- Encrypt local files into portable, versioned `.cryptx` containers through a clean browser workflow.
-- Derive 256-bit encryption keys from user passwords using memory-hard Argon2id rather than raw passwords.
-- Authenticate both ciphertext and raw container header metadata via AES-256-GCM before releasing plaintext.
-- Reject wrong passwords, modified ciphertext, tampered metadata, and malformed packages without releasing plaintext.
-- Demonstrate selected CS35 Discrete Mathematical Structures concepts alongside (and strictly separate from) real file cryptography.
+1. **Local File Protection (`crypto/`):** Encrypts files up to **20 MiB** using password-based **Argon2id** key derivation and **AES-256-GCM** authenticated encryption into portable `.cryptx` (`v1`) packages, alongside authenticated decryption and tamper detection.
+2. **CryptX Secure Share (`sharing/`):** Extends CryptX into an access-controlled encrypted file-sharing workflow with passwordless email sign-in, private UUID-keyed `.cryptx` storage, multi-recipient invitations, OTP email verification, server-side file-password verification, per-recipient view/download permissions, expiration and immediate revocation, protected PDF-only inline viewing, and metadata-only audit history.
+3. **Math Lab (`/mathlab`):** Interactive educational companion demonstrating selected **CS35 Discrete Mathematical Structures** concepts strictly separated from the production `crypto/` engine.
 
 ---
 
-## Features
+## Problem Statement & Objectives
 
-- **File Encryption (`/encrypt`):** Drag-and-drop or file-picker upload up to 20 MiB (including empty 0-byte files), `>= 12`-character password validation, UTF-8 exact encoding, and downloadable `<filename>.cryptx` package.
-- **Authenticated File Decryption (`/decrypt`):** Strict pre-KDF `.cryptx` package validation, AES-256-GCM tag and raw-AAD verification, sanitized original filename restoration, and generic failure responses on wrong passwords or tampering.
-- **Integrity Verification:** Built directly into AES-256-GCM (16-byte authentication tag bound to ciphertext and exact raw header prefix bytes).
-- **Password Protection:** OWASP-recommended minimum Argon2id v19 profile (`19,456 KiB` memory cost, `t = 2`, `p = 1`) with fresh 16-byte random salts and 12-byte random nonces per encryption.
-- **Password Search-Space Calculator (`/mathlab`):** Interactive `BigInt` calculator (`S = N^L`, `H = L × log2(N)`) supporting lengths `1..256` and four documented character sets.
-- **Caesar Cipher Demonstration (`/mathlab`):** Educational modulo 26 encryption and decryption preserving case, spaces, and punctuation (`HELLO` + shift `3` ↔ `KHOOR`), explicitly separated from real file encryption.
+Confidential documents shared or stored in plaintext risk unauthorized exposure and silent tampering. Basic checksum tools (such as standalone SHA-256 digests) detect accidental corruption but cannot stop an attacker from replacing both a file and its hash. Meanwhile, simple download links treat URL possession as authorization.
 
----
+CryptX addresses these gaps with the following objectives:
 
-## Technologies
+- Derive 256-bit encryption keys from UTF-8 passwords via memory-hard **Argon2id** rather than raw password strings.
+- Provide confidentiality and authenticated integrity verification via **AES-256-GCM** bound to exact `.cryptx` header metadata as Associated Authenticated Data (AAD).
+- Enforce server-side authorization checks across private `.cryptx` storage, verified recipient identity, short-lived password unlock windows, independent `allow_view`/`allow_download` flags, expiration, and immediate revocation.
+- Provide non-technical users with simple Encrypt, Decrypt, Share, Owner Dashboard, and Recipient Dashboard interfaces.
+- Connect practical cryptography conceptually to discrete mathematics without making false academic or security claims.
 
-- **Backend:** Python `3.13.1`, Flask `3.1.3`
-- **Cryptography:** `argon2-cffi` `25.1.0` (Argon2id), `cryptography` `51.0.1` (AES-256-GCM)
-- **Frontend:** HTML5, CSS3, Vanilla JavaScript (Jinja2 templates, Fetch API, `FormData`, `Blob`, `BigInt`)
-- **Testing:** `pytest` `9.2.0`
+**Intended users:** Students demonstrating applied cryptography and CS35 discrete structures, individuals protecting local files up to 20 MiB, and reviewers auditing an access-controlled Flask sharing architecture.
 
 ---
 
-## Prerequisites
+## Key Capabilities
 
-- **Operating System:** Windows 11 (local development environment)
-- **Python:** Python 3.13 (tested with Python `3.13.1`)
-- **Git:** Local Git (optional for execution, used for repository tracking)
-- No Docker, Node.js, database, Redis, or cloud accounts required.
+### 1. Original Local File Protection (`/` · `/encrypt` · `/decrypt`)
+
+- **Encryption (`/encrypt` -> `POST /api/encrypt`):** Supports files from `0` bytes (valid empty files) up to **20 MiB** (`20,971,520` bytes). Requires matching passwords of at least `12` Unicode characters (`<= 1,024` UTF-8 bytes), uses fresh CSPRNG `16`-byte salt + `12`-byte nonce per encryption, and returns `<sanitized-name>.cryptx` with `Cache-Control: no-store`.
+- **Decryption (`/decrypt` -> `POST /api/decrypt`):** Validates magic bytes, header bounds, strict UTF-8 JSON, `format_version == 1`, and allowlisted Argon2id parameters **before** running key derivation. Restores original bytes and sanitized filename only after AES-256-GCM verifies both ciphertext and exact raw AAD header bytes.
+- **Tamper & Error Protection:** Wrong passwords, altered ciphertext, modified GCM tags, malformed JSON, and header-metadata edits all produce the identical generic `DECRYPTION_FAILED` JSON response with zero plaintext released.
+- **No Password Recovery:** Keys are derived solely from the user password and package salt; lost passwords cannot be recovered.
+
+### 2. CryptX Secure Share (`/auth` · `/share-file` · `/shared` · `/invitations` · `/share/...`)
+
+> **Important Security Disclosure:** CryptX Secure Share implements **access-controlled encrypted storage with server-side authenticated decryption**, **NOT** end-to-end encryption (E2EE). Persistent disk storage holds encrypted `.cryptx` packages only, while original plaintext temporarily passes through server memory (and Werkzeug upload spooling above `500 KiB`) during initial encryption and authorized view/download responses. See [`docs/security.md`](docs/security.md).
+
+- **Passwordless Email Authentication (`/auth`, `/auth/verify`):** One-time email links and 8-character confirmation codes (`account_auth`), session cookies storing SHA-256 digests only, periodic session rotation (`900s`), idle/absolute expiry (`1800s` / `86400s`), server-side revocation, account-enumeration resistance, and HMAC session-bound CSRF tokens.
+- **Private Encrypted Storage:** Stores `.cryptx` objects under server-generated 32-char UUID hex keys inside `CRYPTX_STORAGE_PATH` (outside `static/` and `templates/`), using canonical path containment, symlink refusal, atomic temp-file replacement, compensating DB/storage rollback, and age-guarded orphan cleanup.
+- **Multi-Recipient Sharing (`/share-file`):** Verified owners can upload a file (up to 20 MiB), encrypt it into `.cryptx`, invite multiple recipients, configure expiration (`<= 90` days), and set independent `allow_view` and `allow_download` permissions.
+- **Recipient Email & File-Password Gates (`/share/<token>`, `/share/access`):** Visiting an invitation URL exchanges the token into an HttpOnly share context cookie and redirects (`302`) to tokenless `/share/access`. Recipients must verify ownership of the exact invited email address (`recipient_verify` OTP or matching signed-in account) and authenticate the file password via `crypto.decrypt_package()` before viewing or downloading.
+- **Protected Viewing & Permitted Downloads (`/share/view`, `/api/share/view`, `/api/share/download`):**
+  - Inline browser rendering is restricted strictly to files passing **both** sanitized `.pdf` extension check and decrypted `%PDF-` magic signature, served with `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: SAMEORIGIN` + `Content-Security-Policy: frame-ancestors 'self'; script-src 'none'`.
+  - Non-PDF files are never rendered inline and can only be downloaded as `application/octet-stream` attachments when `allow_download = 1`.
+  - Every request enforces 8 authorization invariants plus a post-KDF TOCTOU re-check so revocation or file deletion during Argon2id blocks plaintext immediately.
+- **Owner & Recipient Dashboards (`/shared`, `/invitations`):**
+  - **My Shared Files (`/shared`):** View active/expired/revoked/deleting/deleted states, inspect per-recipient delivery status, add recipients, rotate/reissue invitation tokens, revoke individual recipients independently, extend active expiry up to the 90-day cap, inspect paginated `access_events` history (metadata only — never secrets or tokens), and safely delete encrypted files with retry recovery if storage removal fails.
+  - **Received Invitations (`/invitations`):** Identity-isolated view of invitations addressed to the signed-in user's email, hiding sensitive file metadata when revoked/expired/deleted and opening directly without persisting raw invitation tokens in SQLite.
+
+### 3. Educational Math Lab (`/mathlab` · `/about`)
+
+Executed strictly in client-side vanilla JavaScript (`static/js/mathlab.js`) and never used for file encryption:
+
+- **Password Search-Space Calculator:** Exact JavaScript `BigInt` computation of `S = N^L` and `H = L × log2(N)` for lengths `1..256` across four documented character sets (`N = 26`, `L = 8 -> 208,827,064,576`, `~37.60 bits`), with explicit caveat contrasting uniform search space vs. real-world human password entropy.
+- **Combinatorics Comparison:** Explains the Fundamental Counting Principle (`N^L`), Permutations (`nPr`), and Combinations (`nCr`), showing why ordinary combinations must not be used for ordered password strings with repetition.
+- **Caesar Cipher & Modular Congruence:** Wrap-around arithmetic modulo 26 (`E(x) = (x + k) mod 26`, `D(y) = (y - k) mod 26`, `HELLO` + `3` <-> `KHOOR`) illustrating reflexivity, symmetry, and transitivity across 26 residue classes.
+- **Laws of Logic:** Conjunctive decryption validation model `D = P ∧ A ∧ F` and De Morgan failure behavior.
+
+*(CryptX demonstrates selected CS35 Discrete Mathematical Structures concepts cleanly; it does **not** implement all syllabus units. See [`docs/dms_mapping.md`](docs/dms_mapping.md).)*
 
 ---
 
-## Installation & Setup (Windows PowerShell)
+## Technology Stack
 
-In this project setup, the repository lives inside a OneDrive-synced folder while the Python virtual environment is kept outside OneDrive on `D:` to prevent sync locks and conserve space on `C:`:
+Verified versions installed in `D:\venvs\cryptx` (Python `3.13.1`, Windows 11):
 
-- **Project path:** `C:\Users\hp\OneDrive\Desktop\CryptX`
-- **Virtual environment path:** `D:\venvs\cryptx`
+- **Backend Web Framework:** `Flask==3.1.3` (`Werkzeug==3.1.9`, `Jinja2==3.1.6`, `itsdangerous==2.2.0`)
+- **Cryptography & KDF:** `argon2-cffi==25.1.0` (`Argon2id` v19), `cryptography==51.0.1` (`AESGCM`)
+- **Database:** Python standard-library `sqlite3` (WAL mode, `foreign_keys = ON`, `busy_timeout = 5000`, ordered migrations `v1`–`v3`)
+- **Email Transport:** Python standard-library `smtplib` + `ssl` (verified TLS/SSL), local JSON dev outbox (opt-in dev-only), in-memory mock transport for tests
+- **Frontend:** HTML5, CSS3, Vanilla JavaScript (ES6+, `Fetch`, `FormData`, `Blob`, `BigInt`) — zero Node.js/React/build pipeline
+- **Automated Testing & Audit:** `pytest==9.2.0` (`125` automated tests), headless Google Chrome + Chrome DevTools Protocol (E2E & responsive verification), host `pip-audit` (`0` vulnerabilities reported)
+
+---
+
+## Installation & Execution (Windows PowerShell)
+
+In this project environment, the workspace resides in `C:\Users\hp\OneDrive\Desktop\CryptX` while the Python virtual environment (`D:\venvs\cryptx`) and recommended local data folder (`D:\cryptx_data`) reside outside OneDrive to avoid sync contention on `.venv`, SQLite WAL files, and encrypted objects.
+
+### 1. Environment Setup
 
 ```powershell
-# 1. Navigate to the project root (or clone/copy the project folder first)
+# Navigate to the repository
 cd C:\Users\hp\OneDrive\Desktop\CryptX
 
-# 2. Verify Python
+# Check Python (tested with Python 3.13.1)
 python --version
 
-# 3. Create the virtual environment (one-time)
+# Create the external virtual environment (one-time if setting up fresh)
 python -m venv D:\venvs\cryptx
 
-# 4. Activate the virtual environment
+# Activate the virtual environment
 D:\venvs\cryptx\Scripts\Activate.ps1
 
-# 5. Install pinned dependencies
+# Install pinned dependencies
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-
-# 6. Run the Flask server (bound to 127.0.0.1:5000)
-python app.py
 ```
 
-*(If running on another machine without a `D:` drive, substitute `.venv` in place of `D:\venvs\cryptx`. If PowerShell blocks script activation, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` for the current session or invoke `D:\venvs\cryptx\Scripts\python.exe app.py` directly.)*
+*(If PowerShell blocks script activation, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first, or invoke `D:\venvs\cryptx\Scripts\python.exe` directly.)*
 
-Open the application in your browser:
+### 2. Local Configuration (`.env`)
+
+Copy `.env.example` to `.env` before using email/sharing workflows:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+For local Windows evaluation outside OneDrive, configure `.env` with paths on `D:` and opt in to the local dev mailbox only if you do not have an SMTP server:
+
+```dotenv
+CRYPTX_ENV=development
+CRYPTX_HOST=127.0.0.1
+CRYPTX_PORT=5000
+CRYPTX_DATABASE_PATH=D:\cryptx_data\cryptx.db
+CRYPTX_STORAGE_PATH=D:\cryptx_data\storage
+CRYPTX_DEV_LOCAL_MAILBOX=1
+```
+
+- When neither SMTP nor `CRYPTX_DEV_LOCAL_MAILBOX=1` is configured, Secure Share defaults safely to `UnconfiguredEmailTransport` (email sending returns HTTP `503 MAIL_NOT_CONFIGURED` while `/encrypt`, `/decrypt`, `/mathlab`, and `/about` continue working normally).
+- When `CRYPTX_DEV_LOCAL_MAILBOX=1` is enabled in local development (`CRYPTX_ENV=development`, localhost HTTP URL), verification emails and links are written to JSON files in `instance\dev_outbox\` (or `CRYPTX_DEV_MAILBOX_DIR`) instead of sending external emails. This fallback is **strictly blocked** in production or non-localhost configurations.
+
+### 3. Run the Application
+
+```powershell
+D:\venvs\cryptx\Scripts\python.exe app.py
+```
+
+Open `http://127.0.0.1:5000` in your browser:
 
 - **Dashboard:** `http://127.0.0.1:5000/`
-- **Encrypt:** `http://127.0.0.1:5000/encrypt`
-- **Decrypt:** `http://127.0.0.1:5000/decrypt`
+- **Encrypt File:** `http://127.0.0.1:5000/encrypt`
+- **Decrypt File:** `http://127.0.0.1:5000/decrypt`
 - **Math Lab:** `http://127.0.0.1:5000/mathlab`
 - **About:** `http://127.0.0.1:5000/about`
+- **Sign In / Identity:** `http://127.0.0.1:5000/auth`
+- **Share File:** `http://127.0.0.1:5000/share-file`
+- **My Shared Files:** `http://127.0.0.1:5000/shared`
+- **Received Invitations:** `http://127.0.0.1:5000/invitations`
 - **Health Check:** `http://127.0.0.1:5000/health`
+
+### 4. Run Automated Tests
+
+```powershell
+D:\venvs\cryptx\Scripts\python.exe -m pytest -v
+```
+
+See [`docs/testing.md`](docs/testing.md) for full test coverage (`125 passed, 0 failed, 0 skipped`) and Chrome headless E2E details.
+
+---
+
+## Supported Environment Configuration Reference
+
+Every variable below is read directly by [`config.py`](config.py):
+
+| Variable | Default | Required | Purpose |
+|---|---|---|---|
+| `CRYPTX_ENV` | `development` | No (`production` for prod) | Controls fail-closed secret/cookie checks and blocks dev mailbox outside `development`. |
+| `CRYPTX_HOST` | `127.0.0.1` | No | Bind host for Flask built-in server (loopback only for local dev). |
+| `CRYPTX_PORT` | `5000` | No | Bind port for Flask built-in server (`>= 1`). |
+| `CRYPTX_DEBUG` | `0` | No | Enables Flask debugger when `1` / `true` (keep `0` in production). |
+| `CRYPTX_SECRET_KEY` | `""` | **Yes in production (`>= 32` chars)** | HMAC key for CSRF and signed state; dev auto-generates gitignored `instance/.local_secret_key`. |
+| `CRYPTX_PUBLIC_BASE_URL` | `http://127.0.0.1:5000` | Yes for remote URLs | Base URL used in verification links and dev-mailbox host check; `https://` forces `Secure` cookies. |
+| `CRYPTX_DATABASE_PATH` | `""` (`instance/cryptx.db`) | Recommended on Windows | SQLite database file path (use `D:\cryptx_data\cryptx.db` to avoid OneDrive locks). |
+| `CRYPTX_STORAGE_PATH` | `""` (`instance/storage`) | Recommended on Windows | Private storage root for `.cryptx` UUID objects (use `D:\cryptx_data\storage`). |
+| `CRYPTX_FORCE_HTTPS_COOKIES` | `0` | No | Forces `Secure` flag on cookies when `1` even behind proxy TLS termination. |
+| `CRYPTX_SESSION_IDLE_TIMEOUT_SECONDS` | `1800` | No | Session idle expiration window (30 minutes default). |
+| `CRYPTX_SESSION_ABSOLUTE_LIFETIME_SECONDS` | `86400` | No | Maximum session lifetime regardless of activity (24 hours default). |
+| `CRYPTX_SESSION_ROTATE_INTERVAL_SECONDS` | `900` | No | Interval for automatic periodic session ID/token rotation (15 minutes). |
+| `CRYPTX_CHALLENGE_TTL_SECONDS` | `900` | No | Email verification OTP/token lifetime (15 minutes). |
+| `CRYPTX_CHALLENGE_MAX_ATTEMPTS` | `5` | No | Maximum wrong code attempts before challenge lockout. |
+| `CRYPTX_AUTH_RATE_LIMIT_MAX` | `5` | No | Auth challenge request limit per email/scope window. |
+| `CRYPTX_AUTH_RATE_LIMIT_WINDOW_SECONDS` | `900` | No | Persistent rate-limit sliding window duration in seconds. |
+| `CRYPTX_AUTH_IP_RATE_LIMIT_MAX` | `20` | No | Per-`remote_addr` IP limit for auth/challenge request & verification endpoints. |
+| `CRYPTX_MAX_SHARE_EXPIRY_DAYS` | `90` | No | Maximum allowed invitation expiry & extension bound in days. |
+| `CRYPTX_RECIPIENT_GRANT_TTL_SECONDS` | `3600` | No | Verified recipient grant cookie lifetime (1 hour default). |
+| `CRYPTX_SHARE_UNLOCK_TTL_SECONDS` | `900` | No | File-password unlock window before re-entering password for viewing/downloading. |
+| `CRYPTX_SHARE_RATE_LIMIT_MAX` | `20` | No | Owner share creation / management mutation limit per window. |
+| `CRYPTX_MAX_RECIPIENTS_PER_SHARE` | `20` | No | Maximum recipients allowed in a single share/add request. |
+| `CRYPTX_MAIL_TRANSPORT` | `""` (auto) | No | Explicit transport mode override: `""`, `smtp`, `dev_outbox`, `mock`, or `unconfigured`. |
+| `SMTP_HOST` | `""` | Yes for SMTP | Outgoing SMTP hostname; leaving blank disables SMTP relay cleanly. |
+| `SMTP_PORT` | `587` | No | Outgoing SMTP port (`587` STARTTLS default, `465` for SSL). |
+| `SMTP_USERNAME` | `""` | If SMTP requires auth | Authenticated SMTP username. |
+| `SMTP_PASSWORD` | `""` | If SMTP requires auth | Authenticated SMTP password (store only in `.env`/secret store, never Git). |
+| `SMTP_USE_TLS` | `1` | No | Enables verified STARTTLS (`ssl.create_default_context()` with hostname & cert check). |
+| `SMTP_USE_SSL` | `0` | No | Uses implicit SMTPS (`SMTP_SSL`) when `1` (`TLS` or `SSL` must remain enabled). |
+| `SMTP_FROM_EMAIL` | `""` | Yes for SMTP | Verified sender email header (`SMTP_USERNAME` fallback if omitted). |
+| `SMTP_TIMEOUT_SECONDS` | `10` | No | Network timeout in seconds for SMTP socket connections. |
+| `CRYPTX_DEV_LOCAL_MAILBOX` | `0` | No | Set to `1` only in local HTTP development to inspect verification links in `dev_outbox`. |
+| `CRYPTX_DEV_MAILBOX_DIR` | `""` (`instance/dev_outbox`) | No | Custom output directory when `CRYPTX_DEV_LOCAL_MAILBOX=1`. |
+| `CRYPTX_IGNORE_DOTENV` | `0` | No | Set to `1` before import to skip automatic `.env` loading (used by isolated test runners). |
 
 ---
 
@@ -88,102 +199,52 @@ Open the application in your browser:
 
 ```text
 CryptX/
-├── app.py                   # Flask factory, page routes, /health, /api/encrypt, /api/decrypt, JSON error handlers
-├── config.py                # Host (127.0.0.1), port (5000), upload limits, password bounds
-├── requirements.txt         # Pinned Python dependencies (Flask, cryptography, argon2-cffi, pytest)
-├── PRD.md                   # CryptX Product Requirements Document v1.0
-├── README.md                # Setup, usage, architecture, limitations, and testing guide
-├── .gitignore               # Excludes virtualenvs, caches, logs, temp files, and *.cryptx samples
-├── crypto/
-│   ├── __init__.py          # Public cryptographic engine exports
-│   ├── key_derivation.py    # Argon2id v19 key derivation & CSPRNG salt generation
-│   ├── file_format.py       # .cryptx v1 binary container builder & strict pre-KDF parser
-│   ├── encryption.py        # AES-256-GCM encryption + raw AAD packaging
-│   ├── decryption.py        # Authenticated AES-256-GCM verification & decryption
-│   └── validators.py        # UTF-8 password checks, size bounds, basename sanitization, safe errors
-├── templates/
-│   ├── base.html            # Shared accessible Jinja2 base layout and navigation
-│   ├── index.html           # Dashboard page
-│   ├── encrypt.html         # File encryption workflow page
-│   ├── decrypt.html         # File decryption workflow page
-│   ├── mathlab.html         # CS35 Math Lab interactive page
-│   └── about.html           # Architecture, cryptography & CS35 overview page
-├── static/
-│   ├── css/style.css        # Responsive dark-navy security UI stylesheet
-│   ├── images/cryptx-logo.svg
-│   └── js/
-│       ├── main.js          # Shared UI, dropzone, download, and error helpers
-│       ├── encrypt.js       # Client validation and POST /api/encrypt Blob download flow
-│       ├── decrypt.js       # .cryptx validation and POST /api/decrypt Blob download flow
-│       └── mathlab.js       # BigInt search-space calculator and mod-26 Caesar cipher
-├── tests/
-│   ├── conftest.py          # Pytest Flask app/client fixtures
-│   ├── test_key_derivation.py
-│   ├── test_file_format.py
-│   ├── test_encryption.py
-│   ├── test_decryption.py
-│   ├── test_integrity.py
-│   ├── test_api.py
-│   └── test_mathlab.py
+├── app.py                        # Flask app factory, core page routes, /health, /api/encrypt, /api/decrypt
+├── config.py                     # .env loader, typed environment configuration, 20 MiB limits
+├── requirements.txt              # Pinned runtime & test dependencies (Flask, cryptography, argon2-cffi, pytest)
+├── .env.example                  # Documented safe configuration template
+├── .gitignore                    # Excludes .venv/, .env, SQLite DBs/WALs, dev_outbox/, storage/, *.cryptx
+├── PRD.md                        # Original Phase 1–6 Product Requirements Document
+├── README.md                     # Project overview, setup, config, usage, and documentation index
+├── crypto/                       # Independent cryptographic engine (Phase 2 — unchanged in Phase 7)
+│   ├── __init__.py
+│   ├── decryption.py
+│   ├── encryption.py
+│   ├── file_format.py            # .cryptx v1 container format & strict pre-KDF parser
+│   ├── key_derivation.py         # Argon2id v19 key derivation
+│   └── validators.py             # Password bounds, size bounds, basename sanitizer
+├── sharing/                      # CryptX Secure Share Blueprint & services (Phase 7)
+│   ├── __init__.py               # Service wiring & log redaction filter installation
+│   ├── access_control.py         # Share lifecycle, 8-point authorization, post-KDF TOCTOU checks
+│   ├── auth.py                   # Passwordless challenges, sessions, rotation, HMAC CSRF
+│   ├── cleanup.py                # Compensating orphan cleanup & interrupted outbox recovery
+│   ├── db.py                     # Hardened SQLite manager & ordered migrations v1–v3
+│   ├── email_service.py          # SMTP (verified TLS), dev_outbox, mock, unconfigured, dispatcher
+│   ├── models.py                 # Parameterized repositories & immutable dataclasses
+│   ├── routes.py                 # /auth*, /share*, /shared, /invitations & JSON sharing APIs
+│   ├── storage.py                # StorageBackend, LocalPrivateStorage containment, bounded reads
+│   └── validators.py             # Email, token, expiry, pagination, URL redirect guards
+├── templates/                    # Jinja2 HTML5 templates inheriting base.html
+├── static/                       # Dark-navy CSS, vector SVG logo, vanilla JS modules
+├── tests/                        # Phase 1–6 core suite (7 files) + Stage 7B–7G tests (tests/test_sharing/)
 └── docs/
-    ├── architecture.md      # System design, data flows, Mermaid diagrams, API & security controls
-    ├── algorithms.md        # Argon2id, AES-256-GCM, .cryptx v1 binary layout & local benchmark
-    ├── academic_mapping.md  # CS35 Discrete Mathematical Structures mapping & worked examples
-    ├── testing.md           # Automated, security, and browser E2E test matrix & results
-    └── screenshots/         # Desktop (1280x800) and mobile (375x812) UI screenshots
+    ├── architecture.md           # Full Phase 1–7 architectural specification & Mermaid flows
+    ├── algorithms.md             # Argon2id, AES-256-GCM, .cryptx v1 specification & benchmarks
+    ├── sharing_architecture.md   # Stage 7A detailed Phase 7 design & threat analysis
+    ├── security.md               # Security model, mandatory disclosures, deployment & remaining risks
+    ├── dms_mapping.md            # Explicit CS35 Discrete Mathematical Structures syllabus mapping
+    ├── academic_mapping.md       # CS35 worked numerical examples & formulas companion
+    ├── testing.md                # Full test matrix (125 pytest + Chrome E2E + pip-audit)
+    └── screenshots/              # Desktop (1280x800) & Mobile (375x812) UI verification PNGs
 ```
 
 ---
 
-## Usage Instructions
+## Related Documentation
 
-### Encrypting a File
-1. Navigate to **Encrypt** (`/encrypt`).
-2. Drag and drop a file (up to 20 MiB) or click **Browse Files**.
-3. Enter a password of at least 12 characters (encoded strictly as UTF-8, up to 1,024 bytes) and confirm it.
-4. Click **Encrypt File**.
-5. The browser downloads `<sanitized-filename>.cryptx` directly. Store this file and remember your password (passwords cannot be recovered).
-
-### Decrypting a File
-1. Navigate to **Decrypt** (`/decrypt`).
-2. Select or drop your `.cryptx` package.
-3. Enter the exact password used during encryption and click **Decrypt File**.
-4. If the package structure, derived key, and 16-byte GCM authentication tag verify cleanly, the browser downloads the original file with its sanitized filename.
-5. If the password is wrong or any byte of ciphertext or header metadata was altered, CryptX displays a generic failure message and releases no plaintext.
-
----
-
-## Mathematical Concepts (CS35)
-
-CryptX demonstrates the following Discrete Mathematical Structures topics in [Math Lab](/mathlab), [About](/about), and [`docs/academic_mapping.md`](docs/academic_mapping.md):
-
-- **Fundamental Counting Principle:** Ordered character sequences with repetition (`S = N^L`, `H = L × log2(N)`).
-- **Permutations & Combinations:** Ordered (`nPr`) and unordered (`nCr`) distinct-item formulas contrasted against password sequence counting (`N^L`).
-- **Modular Arithmetic:** Wrap-around Caesar shift transformations modulo 26 (`E(x) = (x + k) mod 26`, `D(y) = (y - k) mod 26`) as an educational teaching tool only.
-- **Relations & Equivalence Relations:** Congruence modulo 26 (`a ≡ b (mod 26)`) satisfying reflexivity, symmetry, and transitivity across 26 residue classes.
-- **Laws of Logic:** Conjunctive validation model `D = P ∧ A ∧ F` and De Morgan failure behavior.
-
----
-
-## Security Limitations
-
-- **Academic prototype:** Built for single-user local execution (`127.0.0.1`), not production cloud storage or multi-user access control.
-- **Trusted host requirement:** Cannot defend against malware, keyloggers, or OS memory inspection while plaintext or passwords are active on the machine.
-- **No password recovery or sender identity:** Lost passwords cannot be recovered, and symmetric AES-GCM proves possession of the password rather than sender identity.
-- **Python memory & Werkzeug upload spooling:** Immutable Python `bytes` objects cannot be reliably zeroized in RAM. Additionally, Werkzeug `3.1.9` uses `SpooledTemporaryFile(max_size=512000)`, meaning uploaded files larger than `500 KiB` spool temporarily to an OS temporary file during request parsing before `FileStorage.close()` cleans up the handle at request end.
-
----
-
-## Running Tests
-
-Run the full automated `pytest` suite (`66` tests):
-
-```powershell
-D:\venvs\cryptx\Scripts\python.exe -m pytest -v
-```
-
-For full documentation, see:
-- [`docs/architecture.md`](docs/architecture.md)
-- [`docs/algorithms.md`](docs/algorithms.md)
-- [`docs/academic_mapping.md`](docs/academic_mapping.md)
-- [`docs/testing.md`](docs/testing.md)
+- [`docs/architecture.md`](docs/architecture.md) — End-to-end architecture, SQLite schema `v1`–`v3`, APIs, and Mermaid diagrams
+- [`docs/algorithms.md`](docs/algorithms.md) — `.cryptx` v1 specification, Argon2id/AES-GCM details, and benchmarks
+- [`docs/security.md`](docs/security.md) — Security model, honest disclosures, and remote deployment guidance
+- [`docs/testing.md`](docs/testing.md) — Complete test matrix, `pytest` (`125 passed`), Chrome CDP E2E workflows, and `pip-audit` results
+- [`docs/dms_mapping.md`](docs/dms_mapping.md) — Detailed CS35 Discrete Mathematical Structures alignment & gaps
+- [`docs/sharing_architecture.md`](docs/sharing_architecture.md) — Original Stage 7A Secure Share architecture design document
