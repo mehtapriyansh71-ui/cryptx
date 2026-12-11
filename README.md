@@ -148,7 +148,71 @@ Open `http://127.0.0.1:5000` in your browser:
 D:\venvs\cryptx\Scripts\python.exe -m pytest -v
 ```
 
-See [`docs/testing.md`](docs/testing.md) for full test coverage (`125 passed, 0 failed, 0 skipped`) and Chrome headless E2E details.
+See [`docs/testing.md`](docs/testing.md) for full test coverage (`127 passed, 0 failed, 0 skipped`) and Chrome headless E2E details.
+
+---
+
+## How to Transfer Encrypted Files Between Two Computers Using WhatsApp
+
+Because CryptX `.cryptx` packages are self-contained (carrying their own random salt, nonce, authenticated header metadata, ciphertext, and AES-GCM authentication tag), two people on separate computers can exchange protected files offline or through messaging apps like WhatsApp without any shared database, user account, email invitation, or public deployment.
+
+### 1. Sender's Computer Instructions
+
+1. Start CryptX locally (`D:\venvs\cryptx\Scripts\python.exe app.py`) and open `http://127.0.0.1:5000/encrypt`.
+2. Select or drag and drop any supported file up to **20 MiB** (e.g., `.pdf`, `.pptx`, `.docx`, `.jpg`, `.zip`, or text).
+3. **(Optional Integrity Reference)** Before encrypting, record the original file's SHA-256 digest in PowerShell so the recipient can cross-check the restored file later:
+   ```powershell
+   Get-FileHash "C:\path\to\Assignment Report.pdf" -Algorithm SHA256
+   ```
+4. Enter a strong UTF-8 password of at least `12` characters (`<= 1,024` UTF-8 bytes) and confirm it.
+5. Click **Encrypt File** and save the downloaded `<filename>.cryptx` file.
+6. Attach and send that `.cryptx` file in WhatsApp as a **Document**.
+
+> **Important Security Rule — Communicate the Password Separately:**  
+> Never send the decryption password in the same WhatsApp chat alongside the `.cryptx` file. Share the password out-of-band (voice call, in person, SMS, or an independent channel). Anyone who captures both the `.cryptx` file and the password can decrypt the document.
+
+### 2. Recipient's Computer Installation & Startup (Windows PowerShell)
+
+The recipient only needs the CryptX codebase, Python 3.13+, and the `.cryptx` file — **no `.env`, SMTP server, database sync, account sign-in, or internet access** is required during decryption once dependencies are installed.
+
+```powershell
+# 1. Obtain/extract the CryptX project folder onto the recipient's Windows machine and open it
+cd C:\path\to\CryptX
+
+# 2. Create and activate an isolated Python virtual environment
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+# (Or on the existing project workstation setup: D:\venvs\cryptx\Scripts\Activate.ps1)
+
+# 3. Install pinned Python dependencies from requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+
+# 4. Launch the local CryptX web server
+python app.py
+```
+
+*(If PowerShell blocks `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first, or invoke `.\.venv\Scripts\python.exe app.py` directly.)*
+
+### 3. How to Decrypt on the Recipient's Computer
+
+1. Download the `.cryptx` file sent via WhatsApp to the recipient's computer.
+2. Open `http://127.0.0.1:5000/decrypt` in the browser.
+3. Drag and drop or browse to select the `.cryptx` package (even if Windows/WhatsApp renamed it to `report.pdf (1).cryptx`, the authentic original filename is preserved inside the encrypted header).
+4. Enter the encryption password received separately from the sender and click **Decrypt File**.
+5. When authentication succeeds, the browser downloads the recovered original file with its sanitized original filename and extension (for example, `Assignment Report.pdf` or `CS35 Presentation.pptx`).
+   - If the wrong password was entered or any byte of the `.cryptx` file was corrupted in transit, CryptX displays `DECRYPTION_FAILED` and returns **no download**.
+
+### 4. How to Verify File Integrity Using SHA-256
+
+AES-256-GCM already verifies integrity and authenticity cryptographically during decryption (any tampered ciphertext, GCM tag, or altered metadata fails tag verification). To additionally demonstrate exact byte-for-byte identity between Computer A and Computer B in a live classroom or lab review, compare SHA-256 hashes in Windows PowerShell:
+
+```powershell
+# On Computer B against the restored file in Downloads:
+Get-FileHash "$env:USERPROFILE\Downloads\Assignment Report.pdf" -Algorithm SHA256
+```
+
+Confirm the printed `Hash` string matches the `Get-FileHash` output from Computer A character-for-character.
 
 ---
 
@@ -226,7 +290,7 @@ CryptX/
 │   └── validators.py             # Email, token, expiry, pagination, URL redirect guards
 ├── templates/                    # Jinja2 HTML5 templates inheriting base.html
 ├── static/                       # Dark-navy CSS, vector SVG logo, vanilla JS modules
-├── tests/                        # Phase 1–6 core suite (7 files) + Stage 7B–7G tests (tests/test_sharing/)
+├── tests/                        # Phase 1–6 suite (7 files), two-computer test, & sharing tests (tests/test_sharing/)
 └── docs/
     ├── architecture.md           # Full Phase 1–7 architectural specification & Mermaid flows
     ├── algorithms.md             # Argon2id, AES-256-GCM, .cryptx v1 specification & benchmarks
@@ -234,7 +298,7 @@ CryptX/
     ├── security.md               # Security model, mandatory disclosures, deployment & remaining risks
     ├── dms_mapping.md            # Explicit CS35 Discrete Mathematical Structures syllabus mapping
     ├── academic_mapping.md       # CS35 worked numerical examples & formulas companion
-    ├── testing.md                # Full test matrix (125 pytest + Chrome E2E + pip-audit)
+    ├── testing.md                # Full test matrix (127 pytest + Chrome E2E + pip-audit)
     └── screenshots/              # Desktop (1280x800) & Mobile (375x812) UI verification PNGs
 ```
 
@@ -245,6 +309,6 @@ CryptX/
 - [`docs/architecture.md`](docs/architecture.md) — End-to-end architecture, SQLite schema `v1`–`v3`, APIs, and Mermaid diagrams
 - [`docs/algorithms.md`](docs/algorithms.md) — `.cryptx` v1 specification, Argon2id/AES-GCM details, and benchmarks
 - [`docs/security.md`](docs/security.md) — Security model, honest disclosures, and remote deployment guidance
-- [`docs/testing.md`](docs/testing.md) — Complete test matrix, `pytest` (`125 passed`), Chrome CDP E2E workflows, and `pip-audit` results
+- [`docs/testing.md`](docs/testing.md) — Complete test matrix, `pytest` (`127 passed`), Chrome CDP E2E workflows, and `pip-audit` results
 - [`docs/dms_mapping.md`](docs/dms_mapping.md) — Detailed CS35 Discrete Mathematical Structures alignment & gaps
 - [`docs/sharing_architecture.md`](docs/sharing_architecture.md) — Original Stage 7A Secure Share architecture design document
