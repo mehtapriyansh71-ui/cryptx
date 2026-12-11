@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 from typing import Any, BinaryIO, Callable, Mapping
 
@@ -30,6 +31,7 @@ from crypto import (
     encrypted_download_filename,
     sanitize_filename,
 )
+from visualizer import decrypt_and_visualize, encrypt_and_visualize
 
 
 class _MissingFileError(CryptXError):
@@ -213,6 +215,11 @@ def create_app(
         """Render the About page."""
         return render_template("about.html", active_page="about")
 
+    @app.get("/visualizer")
+    def visualizer_page() -> str:
+        """Render the interactive Encryption & Decryption Process Visualizer page."""
+        return render_template("visualizer.html", active_page="visualizer")
+
     @app.get("/health")
     def health() -> Response:
         """Return local application health status."""
@@ -277,6 +284,115 @@ def create_app(
             return _json_error(
                 "INTERNAL_ERROR",
                 "An internal error occurred while decrypting the file.",
+                500,
+            )
+
+    @app.post("/api/visualizer/encrypt")
+    def api_visualizer_encrypt() -> Response:
+        """Run real encryption and return safe step metadata plus encrypted package download."""
+        try:
+            plaintext, raw_filename, media_type, password = _extract_upload_and_password(
+                MAX_PLAINTEXT_BYTES,
+                "Input file exceeds the maximum allowed size of 20 MiB.",
+            )
+            outcome = encrypt_and_visualize(
+                plaintext=plaintext,
+                password=password,
+                raw_filename=raw_filename,
+                media_type=media_type,
+            )
+            response = make_response(
+                jsonify(
+                    {
+                        "success": True,
+                        "mode": "encrypt",
+                        "download_filename": outcome.download_filename,
+                        "visualization": outcome.visualization,
+                        "package_base64": base64.b64encode(outcome.package_bytes).decode("ascii"),
+                    }
+                ),
+                200,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+        except HTTPException:
+            raise
+        except CryptXError as exc:
+            return _json_error(exc.code, exc.user_message, exc.status_code)
+        except Exception as exc:
+            app.logger.error(
+                "Unexpected error on %s: %s",
+                request.path,
+                type(exc).__name__,
+            )
+            return _json_error(
+                "INTERNAL_ERROR",
+                "An internal error occurred while running the encryption visualizer.",
+                500,
+            )
+
+    @app.post("/api/visualizer/decrypt")
+    def api_visualizer_decrypt() -> Response:
+        """Run real container parsing and authenticated decryption with safe step metadata."""
+        try:
+            package_bytes, raw_filename, _media_type, password = _extract_upload_and_password(
+                MAX_PACKAGE_BYTES,
+                "Uploaded .cryptx package exceeds the maximum allowed size.",
+            )
+            outcome = decrypt_and_visualize(
+                package_bytes=package_bytes,
+                password=password,
+                raw_upload_filename=raw_filename,
+            )
+            if not outcome.success or outcome.decryption_result is None:
+                response = make_response(
+                    jsonify(
+                        {
+                            "success": False,
+                            "error": {
+                                "code": outcome.error_code or "DECRYPTION_FAILED",
+                                "message": outcome.error_message or "Decryption failed.",
+                            },
+                            "visualization": outcome.visualization,
+                        }
+                    ),
+                    outcome.status_code,
+                )
+                response.headers["Cache-Control"] = "no-store"
+                response.headers["Pragma"] = "no-cache"
+                return response
+
+            result = outcome.decryption_result
+            response = make_response(
+                jsonify(
+                    {
+                        "success": True,
+                        "mode": "decrypt",
+                        "download_filename": result.filename,
+                        "original_size": result.original_size,
+                        "visualization": outcome.visualization,
+                        "plaintext_base64": base64.b64encode(result.plaintext).decode("ascii"),
+                    }
+                ),
+                200,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+        except HTTPException:
+            raise
+        except CryptXError as exc:
+            return _json_error(exc.code, exc.user_message, exc.status_code)
+        except Exception as exc:
+            app.logger.error(
+                "Unexpected error on %s: %s",
+                request.path,
+                type(exc).__name__,
+            )
+            return _json_error(
+                "INTERNAL_ERROR",
+                "An internal error occurred while running the decryption visualizer.",
                 500,
             )
 

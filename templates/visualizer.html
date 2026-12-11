@@ -1,0 +1,330 @@
+{% extends "base.html" %}
+
+{% block title %}Encryption Process Visualizer — CryptX{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <span class="eyebrow">Argon2id + AES-256-GCM · Live Cryptographic Pipeline</span>
+  <h1 class="page-title">Encryption Process Visualizer</h1>
+  <p class="page-subtitle">
+    Step through the actual encryption and decryption operations performed by CryptX. Real salts, nonces, KDF parameters, container offsets, and authentication results come straight from the production <code>crypto/</code> engine—never fabricated, and never exposing keys or passwords.
+  </p>
+</header>
+
+<section class="viz-toolbar card" aria-label="Visualizer mode and detail controls">
+  <div class="viz-control-cluster">
+    <span class="viz-cluster-label">Workflow Pipeline</span>
+    <div class="viz-segmented" role="tablist" aria-label="Choose encryption or decryption visualization">
+      <button
+        type="button"
+        id="viz-tab-encrypt"
+        class="viz-seg-btn is-active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="viz-encrypt-panel"
+      >
+        Encryption (7 Steps)
+      </button>
+      <button
+        type="button"
+        id="viz-tab-decrypt"
+        class="viz-seg-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="viz-decrypt-panel"
+      >
+        Decryption (8 Steps)
+      </button>
+    </div>
+  </div>
+
+  <div class="viz-control-cluster">
+    <span class="viz-cluster-label">Explanation Depth</span>
+    <div class="viz-segmented" role="group" aria-label="Toggle explanation detail level">
+      <button
+        type="button"
+        id="viz-view-beginner"
+        class="viz-seg-btn is-active"
+        aria-pressed="true"
+      >
+        Beginner View
+      </button>
+      <button
+        type="button"
+        id="viz-view-technical"
+        class="viz-seg-btn"
+        aria-pressed="false"
+      >
+        Technical View
+      </button>
+    </div>
+  </div>
+</section>
+
+<section class="viz-input-shell card" aria-label="Run live pipeline">
+  <div id="viz-encrypt-panel" role="tabpanel" aria-labelledby="viz-tab-encrypt">
+    <form id="viz-encrypt-form" novalidate>
+      <div class="viz-form-grid">
+        <div class="form-group">
+          <label class="form-label" for="viz-enc-file-input">1. Plaintext File (max 20 MiB)</label>
+          <div
+            id="viz-enc-dropzone"
+            class="dropzone viz-compact-dropzone"
+            role="button"
+            tabindex="0"
+            aria-controls="viz-enc-file-input"
+          >
+            <p class="dropzone-title">Drop any file here or browse</p>
+            <p class="dropzone-copy">Any document, image, presentation, or binary file treated safely as raw plaintext bytes.</p>
+            <button type="button" id="viz-enc-browse-btn" class="btn btn-secondary btn-sm">Browse File</button>
+            <input id="viz-enc-file-input" class="visually-hidden" type="file" name="file">
+          </div>
+
+          <div id="viz-enc-meta" class="file-meta-card" hidden>
+            <div class="file-meta-details">
+              <p class="file-meta-name" id="viz-enc-file-name"></p>
+              <div class="file-meta-badges">
+                <span class="meta-badge" id="viz-enc-file-size"></span>
+                <span class="meta-badge" id="viz-enc-file-ext"></span>
+                <span class="meta-badge" id="viz-enc-file-type"></span>
+              </div>
+            </div>
+            <div class="file-meta-actions">
+              <button type="button" id="viz-enc-replace-btn" class="btn btn-ghost btn-sm">Replace</button>
+              <button type="button" id="viz-enc-remove-btn" class="btn btn-ghost btn-sm">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="form-group">
+            <label class="form-label" for="viz-enc-password">2. Encryption Password (min 12 characters)</label>
+            <div class="password-row">
+              <input
+                id="viz-enc-password"
+                type="password"
+                class="input-control"
+                autocomplete="new-password"
+                placeholder="At least 12 UTF-8 characters"
+                required
+              >
+              <button
+                type="button"
+                class="toggle-visibility-btn"
+                data-toggle-password="viz-enc-password"
+                aria-pressed="false"
+                aria-label="Show encryption password"
+              >
+                <span class="toggle-text">Show</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="viz-enc-confirm">3. Confirm Password</label>
+            <div class="password-row">
+              <input
+                id="viz-enc-confirm"
+                type="password"
+                class="input-control"
+                autocomplete="new-password"
+                placeholder="Re-enter password"
+                required
+              >
+              <button
+                type="button"
+                class="toggle-visibility-btn"
+                data-toggle-password="viz-enc-confirm"
+                aria-pressed="false"
+                aria-label="Show confirm password"
+              >
+                <span class="toggle-text">Show</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button type="submit" id="viz-enc-submit" class="btn btn-primary">
+              Encrypt &amp; Visualize Pipeline
+            </button>
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div id="viz-decrypt-panel" role="tabpanel" aria-labelledby="viz-tab-decrypt" hidden>
+    <form id="viz-decrypt-form" novalidate>
+      <div class="viz-form-grid">
+        <div class="form-group">
+          <label class="form-label" for="viz-dec-file-input">1. Encrypted <code>.cryptx</code> Package</label>
+          <div
+            id="viz-dec-dropzone"
+            class="dropzone viz-compact-dropzone"
+            role="button"
+            tabindex="0"
+            aria-controls="viz-dec-file-input"
+          >
+            <p class="dropzone-title">Drop a <code>.cryptx</code> file here or browse</p>
+            <p class="dropzone-copy">Parses header metadata pre-KDF, derives the 256-bit key, and checks AES-GCM authentication before restoring plaintext.</p>
+            <button type="button" id="viz-dec-browse-btn" class="btn btn-secondary btn-sm">Browse .cryptx</button>
+            <input id="viz-dec-file-input" class="visually-hidden" type="file" name="file" accept=".cryptx">
+          </div>
+
+          <div id="viz-dec-meta" class="file-meta-card" hidden>
+            <div class="file-meta-details">
+              <p class="file-meta-name" id="viz-dec-file-name"></p>
+              <div class="file-meta-badges">
+                <span class="meta-badge" id="viz-dec-file-size"></span>
+                <span class="meta-badge" id="viz-dec-file-ext"></span>
+                <span class="meta-badge" id="viz-dec-file-source"></span>
+              </div>
+            </div>
+            <div class="file-meta-actions">
+              <button type="button" id="viz-dec-replace-btn" class="btn btn-ghost btn-sm">Replace</button>
+              <button type="button" id="viz-dec-remove-btn" class="btn btn-ghost btn-sm">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="form-group">
+            <label class="form-label" for="viz-dec-password">2. Decryption Password</label>
+            <div class="password-row">
+              <input
+                id="viz-dec-password"
+                type="password"
+                class="input-control"
+                autocomplete="current-password"
+                placeholder="Enter password used to encrypt package"
+                required
+              >
+              <button
+                type="button"
+                class="toggle-visibility-btn"
+                data-toggle-password="viz-dec-password"
+                aria-pressed="false"
+                aria-label="Show decryption password"
+              >
+                <span class="toggle-text">Show</span>
+              </button>
+            </div>
+            <p class="form-hint">Incorrect passwords and tampered packages both halt at AES-GCM authentication with zero plaintext released.</p>
+          </div>
+
+          <div class="btn-row">
+            <button type="submit" id="viz-dec-submit" class="btn btn-primary">
+              Decrypt &amp; Verify Pipeline
+            </button>
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div id="viz-status" class="status-box" role="status" aria-live="polite" tabindex="-1" hidden>
+    <svg class="icon-svg" id="viz-status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"></svg>
+    <div>
+      <span class="status-label" id="viz-status-title"></span>
+      <p class="status-message" id="viz-status-message"></p>
+    </div>
+  </div>
+</section>
+
+<section class="section-block card viz-progress-card" aria-labelledby="viz-progress-heading">
+  <div class="viz-progress-header">
+    <div>
+      <h2 id="viz-progress-heading" class="section-heading" style="margin-bottom: 0.25rem;">Pipeline Execution Progress</h2>
+      <p id="viz-progress-summary" class="form-hint" style="margin: 0;">
+        Blueprint ready. Submit a file and password above to populate live cryptographic outputs.
+      </p>
+    </div>
+    <div class="viz-walkthrough-nav">
+      <button type="button" id="viz-prev-step-btn" class="btn btn-secondary btn-sm">Previous Step</button>
+      <span id="viz-walkthrough-counter" class="meta-badge mono">Step 1 of 7</span>
+      <button type="button" id="viz-next-step-btn" class="btn btn-secondary btn-sm">Next Step</button>
+    </div>
+  </div>
+  <div class="viz-progress-track" role="progressbar" id="viz-progress-bar" aria-valuemin="0" aria-valuemax="7" aria-valuenow="0">
+    <div id="viz-progress-fill" class="viz-progress-fill" style="width: 0%;"></div>
+  </div>
+</section>
+
+<section class="viz-main-grid section-block" aria-label="Step-by-step stage inspector">
+  <div class="card viz-timeline-card">
+    <h2 class="card-title" id="viz-timeline-heading">Encryption Stages (7 Steps)</h2>
+    <ol id="viz-step-list" class="viz-step-list"></ol>
+  </div>
+
+  <div class="viz-inspector-col">
+    <article id="viz-detail-card" class="card viz-detail-card" aria-live="polite">
+      <div class="viz-detail-header">
+        <div>
+          <span class="eyebrow" id="viz-detail-step-num">Step 1 of 7</span>
+          <h2 class="card-title" id="viz-detail-title" style="margin-bottom: 0;">File Selection</h2>
+        </div>
+        <span class="dash-badge" id="viz-detail-status-badge">[READY]</span>
+      </div>
+
+      <p id="viz-detail-summary" class="viz-detail-summary"></p>
+
+      <div id="viz-detail-explanation-box" class="viz-explanation-box">
+        <span class="viz-exp-tag" id="viz-detail-view-tag">Beginner Explanation</span>
+        <p id="viz-detail-explanation" class="card-copy"></p>
+      </div>
+
+      <dl id="viz-detail-metrics" class="viz-metrics-grid"></dl>
+
+      <details id="viz-tech-details" class="viz-expandable">
+        <summary>Expand Technical Architecture &amp; Security Notes</summary>
+        <div class="viz-expandable-body">
+          <p id="viz-tech-deep-copy" class="card-copy"></p>
+          <p class="form-hint" style="margin-top: 0.65rem;">
+            Key protection invariant: derived 256-bit keys stay strictly ephemeral inside the Python <code>crypto/</code> module and are never logged or returned in API responses. Intermediate AES block/round values are never fabricated.
+          </p>
+        </div>
+      </details>
+    </article>
+
+    <article id="viz-container-card" class="card viz-container-card" aria-labelledby="viz-container-heading">
+      <div class="viz-detail-header">
+        <div>
+          <h2 id="viz-container-heading" class="card-title" style="margin-bottom: 0.2rem;"><code>.cryptx</code> v1 Binary Container Structure</h2>
+          <p class="form-hint" style="margin: 0;">Exact authenticated prefix + header layout followed by encrypted payload and integrity tag.</p>
+        </div>
+        <span class="meta-badge mono" id="viz-container-total">Awaiting execution</span>
+      </div>
+
+      <div id="viz-container-bars" class="viz-byte-map" role="list" aria-label=".cryptx byte segments"></div>
+
+      <details id="viz-header-json-details" class="viz-expandable">
+        <summary>Inspect Serialized UTF-8 Header JSON Metadata</summary>
+        <div class="viz-expandable-body">
+          <p class="form-hint" style="margin-top: 0;">
+            These public container fields (including Base64 <code>salt</code>, <code>nonce</code>, <code>kdf</code>, sanitized <code>original_filename</code>, and <code>original_size</code>) travel in the file prefix and are authenticated verbatim as AES-GCM AAD. Passwords, derived keys, and plaintext never appear here.
+          </p>
+          <pre id="viz-header-json-pre" class="viz-code-block mono">Run Encryption or Decryption above to inspect real header JSON metadata.</pre>
+        </div>
+      </details>
+    </article>
+
+    <article id="viz-outcome-card" class="card viz-outcome-card" hidden>
+      <div class="viz-detail-header">
+        <div>
+          <h2 id="viz-outcome-heading" class="card-title" style="margin-bottom: 0.25rem;">Output Package Ready</h2>
+          <p id="viz-outcome-copy" class="card-copy"></p>
+        </div>
+        <span id="viz-outcome-badge" class="dash-badge is-ok">[VERIFIED]</span>
+      </div>
+      <div id="viz-outcome-actions" class="action-row">
+        <button type="button" id="viz-download-btn" class="btn btn-primary" hidden>Download File</button>
+        <button type="button" id="viz-send-to-decrypt-btn" class="btn btn-secondary" hidden>Load into Decryption Visualizer</button>
+      </div>
+    </article>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/visualizer.js') }}"></script>
+{% endblock %}

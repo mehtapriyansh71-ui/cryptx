@@ -190,10 +190,10 @@ a:hover {
 .nav-link {
   display: inline-flex;
   align-items: center;
-  padding: 0.42rem 0.56rem;
+  padding: 0.4rem 0.48rem;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: 0.83rem;
   font-weight: 500;
   white-space: nowrap;
   transition: background-color var(--transition-fast), color var(--transition-fast);
@@ -1142,6 +1142,342 @@ a:hover {
   text-decoration: none;
 }
 
+/* Phase 7 Encryption Process Visualizer */
+.viz-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.viz-control-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.viz-cluster-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.viz-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 0.25rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  gap: 0.25rem;
+}
+
+.viz-seg-btn {
+  min-height: 36px;
+  padding: 0.35rem 0.85rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.viz-seg-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.viz-seg-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--accent-on-primary);
+}
+
+.viz-input-shell {
+  min-width: 0;
+}
+
+.viz-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.viz-compact-dropzone {
+  padding: 1.35rem 1rem;
+}
+
+.viz-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.viz-progress-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.viz-walkthrough-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.viz-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.viz-progress-fill {
+  height: 100%;
+  background: var(--accent-primary);
+  transition: width 220ms ease, background-color 180ms ease;
+}
+
+.viz-progress-fill.is-failed {
+  background: var(--status-error-border);
+}
+
+.viz-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.viz-timeline-card,
+.viz-inspector-col,
+.viz-detail-card,
+.viz-container-card,
+.viz-outcome-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.viz-inspector-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.viz-step-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.viz-step-btn {
+  width: 100%;
+  text-align: left;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.viz-step-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.viz-step-btn.is-selected {
+  border-color: var(--accent-secondary);
+  background: var(--bg-elevated);
+}
+
+.viz-step-btn.is-done {
+  border-left: 3px solid var(--status-success-border);
+}
+
+.viz-step-btn.is-failed {
+  border-left: 3px solid var(--status-error-border);
+}
+
+.viz-step-btn.is-blocked {
+  border-left: 3px solid var(--status-warning-border);
+}
+
+.viz-step-top {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.viz-step-badge-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent-secondary);
+  flex-shrink: 0;
+}
+
+.viz-step-btn-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  flex: 1 1 auto;
+}
+
+.viz-step-btn-summary {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.viz-detail-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.viz-detail-summary {
+  margin: 0 0 1rem;
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.viz-explanation-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.viz-exp-tag {
+  display: inline-block;
+  margin-bottom: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-primary);
+}
+
+.viz-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin: 0 0 1rem;
+}
+
+.viz-expandable {
+  margin-top: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.viz-expandable summary {
+  padding: 0.75rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--accent-secondary);
+  cursor: pointer;
+}
+
+.viz-expandable-body {
+  padding: 0 1rem 1rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.viz-byte-map {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 0.75rem;
+}
+
+.viz-segment-card {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  padding: 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.viz-segment-card.is-aad {
+  border-top: 3px solid var(--accent-primary);
+}
+
+.viz-segment-card.is-payload {
+  border-top: 3px solid var(--accent-secondary);
+}
+
+.viz-segment-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.viz-segment-preview,
+.viz-segment-offset {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.viz-code-block {
+  margin: 0.65rem 0 0;
+  padding: 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* Footer */
 .site-footer {
   border-top: 1px solid var(--border-subtle);
@@ -1170,12 +1506,18 @@ a:hover {
   }
 
   .workflow-layout,
-  .grid-2 {
+  .grid-2,
+  .viz-main-grid,
+  .viz-form-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .viz-byte-map {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1140px) {
   .nav-toggle {
     display: inline-flex;
   }
@@ -1212,7 +1554,9 @@ a:hover {
   .steps-grid,
   .checkbox-grid,
   .result-grid,
-  .auth-meta-grid {
+  .auth-meta-grid,
+  .viz-metrics-grid,
+  .viz-byte-map {
     grid-template-columns: minmax(0, 1fr);
   }
 

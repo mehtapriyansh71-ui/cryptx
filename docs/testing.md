@@ -22,9 +22,10 @@ CryptX is verified across five complementary testing layers covering both the or
    - `test_dashboards.py` (6): `/shared` and `/invitations` identity isolation, cross-owner IDOR defense, individual revocation, token reissue, bounded expiry extension (`<= 90d`), safe two-step deletion failure/retry, paginated access history.
    - `test_security_stage7g.py` (9): Stored/reflected XSS & CSP headers, SQLi parameterization, CSRF enforcement on all state-changing endpoints, open-redirect defenses, XFF spoofing resistance & verification token-spraying IP limits, production fail-closed checks, post-KDF TOCTOU revocation/deletion tests, concurrent SQLite `BEGIN IMMEDIATE` challenge consumption & SMTP ambiguity recovery, `.cryptx` tamper vectors.
 3. **Two-Computer Portable Transfer Suite (`tests/test_two_computer_transfer.py`, 2 tests + Chrome E2E):** Uses two completely isolated CryptX Flask instances (`computer_a` vs. `computer_b`, separate DBs/storage/keys/ports) to verify offline `.pdf` and `.pptx` transfer, SHA-256 equality, filename preservation despite WhatsApp copy renaming, and rejection without download on wrong passwords, tampered ciphertext, corrupted headers, and unsupported/malformed packages.
-4. **Live Headless Chrome + CDP End-to-End Verification (Phase 6, Stage 7G & Two-Computer Simulation):** Real browser interactions using isolated temp storage, SQLite WAL DB, controlled `FakeClock`, and `MockEmailTransport`.
-5. **Desktop (`1280×800`) & Mobile (`375×812`) Responsive Verification:** Zero horizontal overflow (`scrollWidth <= innerWidth`) and exact viewport match across all core and sharing routes.
-6. **Dependency Audit (`pip-audit`):** Vulnerability scan across `requirements.txt` and frozen packages installed in `D:\venvs\cryptx`.
+4. **Encryption Process Visualizer Suite (`tests/test_visualizer.py`, 5 tests + Chrome E2E):** Tests `/visualizer` rendering, real salt/nonce/KDF/container offset telemetry, zero key/password/plaintext exposure, wrong-password/tampering uniform `DECRYPTION_FAILED` halt at Step 7, pre-KDF malformed header rejection at Step 2, Beginner <-> Technical view switching, and live Chrome round-trip downloads.
+5. **Live Headless Chrome + CDP End-to-End Verification (Phase 6, Stage 7G, Two-Computer & Visualizer):** Real browser interactions using isolated temp storage, SQLite WAL DB, controlled `FakeClock`, and `MockEmailTransport`.
+6. **Desktop (`1280×800`) & Mobile (`375×812`) Responsive Verification:** Zero horizontal overflow (`scrollWidth <= innerWidth`) and exact viewport match across all core, visualizer, and sharing routes.
+7. **Dependency Audit (`pip-audit`):** Vulnerability scan across `requirements.txt` and frozen packages installed in `D:\venvs\cryptx`.
 
 ---
 
@@ -42,6 +43,7 @@ CryptX is verified across five complementary testing layers covering both the or
 | `T-SH-DASH` | Owner & recipient dashboards (`test_dashboards.py`) | `/shared`, `/invitations`, IDOR, extend `<= 90d`, failed delete retry | Isolated actions & audit history | `6 passed` | **PASS** |
 | `T-SEC-7G` | Security audit & concurrency (`test_security_stage7g.py`) | XSS/CSP, SQLi, CSRF, open redirects, XFF/IP limits, KDF TOCTOU, race | No bypasses, plaintext discarded on TOCTOU | `9 passed` | **PASS** |
 | `T-XFER-01` | Two-computer offline PDF/PPTX transfer (`test_two_computer_transfer.py` + Chrome) | Env A encrypts `.pdf` & `.pptx` -> transferred `.cryptx` -> Env B decrypts & checks errors | Exact SHA-256 + filenames preserved; zero download on wrong password/tamper | `2 passed` + Chrome 2-server E2E `sha256_match: true`, zero failure downloads | **PASS** |
+| `T-VIZ-01` | Encryption Process Visualizer (`test_visualizer.py` + Chrome E2E) | Real encrypt 7-step, decrypt 8-step, Beginner/Technical toggle, wrong password, corrupted header | Real hex salt/nonce/AAD offsets, zero key leak, zero downloads on failure, SHA-256 recovery | `5 passed` + Chrome E2E `sha_match: true`, zero failure downloads, 0 overflow | **PASS** |
 | `T-E2E-A` | Browser Workflow A (Share PDF -> verify -> view -> download) | Real Chrome CDP session on `/auth`, `/share-file`, `/share/<tok>`, `/share/view` | Downloaded PDF matches uploaded bytes exactly | Exact byte equality (`true`) | **PASS** |
 | `T-E2E-B` | Browser Workflow B (Immediate revocation) | Owner revokes Bob while Bob holds unlocked session; reload `/share/view` | Previously unlocked browser denied (`403`) | `403 Document Access Denied` | **PASS** |
 | `T-E2E-C` | Browser Workflow C (4 permission combinations + `0,0` guard) | `(1,1)` WF-A, `(1,0)` view-only, `(0,1)` download-only, `(0,0)` API reject + forced DB | Independent UI hiding & server `200`/`403` | `workflow_c_permissions_enforced: true` | **PASS** |
@@ -61,7 +63,7 @@ CryptX is verified across five complementary testing layers covering both the or
 D:\venvs\cryptx\Scripts\python.exe -m pytest -v
 ```
 
-- **Final Verified Baseline:** **`127 passed, 0 failed, 0 skipped`** (`66` Phase 1–6 tests + `50` Stage 7B–7F tests + `9` Stage 7G security tests + `2` Two-Computer transfer simulation tests).
+- **Final Verified Baseline:** **`132 passed, 0 failed, 0 skipped`** (`66` Phase 1–6 tests + `50` Stage 7B–7F tests + `9` Stage 7G security tests + `2` Two-Computer transfer tests + `5` Process Visualizer tests).
 
 ### Dependency Security Audit
 

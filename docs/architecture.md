@@ -4,9 +4,9 @@
 
 **CryptX** is structured as two cleanly separated layers hosted inside a single Python/Flask application ([`app.py`](../app.py)):
 
-1. **Original Local File Protection (`crypto/` + Core Flask Routes):**
-   - Stateless password-based encryption and authenticated decryption of files up to **20 MiB** into portable `.cryptx` (`v1`) containers, plus a strictly separated client-side **Math Lab** (`/mathlab`).
-   - Leaves zero server-side state after returning the requested `.cryptx` or recovered plaintext attachment.
+1. **Original Local File Protection (`crypto/` + Core Flask Routes + `visualizer.py`):**
+   - Stateless password-based encryption and authenticated decryption of files up to **20 MiB** into portable `.cryptx` (`v1`) containers, a strictly separated client-side **Math Lab** (`/mathlab`), and an interactive **Encryption Process Visualizer** (`/visualizer` backed by `/api/visualizer/encrypt` and `/api/visualizer/decrypt`).
+   - Leaves zero server-side state after returning the requested `.cryptx`, visualization metadata, or recovered plaintext attachment.
 2. **CryptX Secure Share (`sharing/` Blueprint):**
    - Modular multi-user access-controlled encrypted sharing subsystem backed by SQLite (ordered migrations `v1`–`v3`), private UUID-keyed encrypted object storage outside public static/template paths, passwordless email verification, invitation token rotation, independent view/download grants, same-origin PDF-only protected rendering, and metadata-only access history.
    - **Critical architectural boundary:** Secure Share stores encrypted `.cryptx` files only persistently, while authenticated encryption and authorized recipient decryption occur server-side after verification. It is **not** end-to-end encryption.
@@ -18,7 +18,7 @@
 ```mermaid
 flowchart LR
     Browser["Browser Client (HTML5, CSS3, Vanilla JS)"]
-    Core["Core Flask Routes (app.py): /encrypt, /decrypt, /mathlab, /about, /health"]
+    Core["Core Flask Routes (app.py): /encrypt, /decrypt, /visualizer, /mathlab, /about, /health"]
     ShareUI["Sharing Blueprint (sharing/routes.py): /auth, /share-file, /shared, /invitations, /share/*"]
     Crypto["Cryptographic Engine (crypto/): Argon2id v19 + AES-256-GCM + .cryptx v1"]
     Auth["Identity & CSRF (sharing/auth.py): Challenges, Hashed Sessions, HMAC CSRF"]
@@ -31,7 +31,7 @@ flowchart LR
     Browser -->|"Local tools"| Core
     Browser -->|"Client JS only"| MathLab
     Browser -->|"Secure Share UI & API"| ShareUI
-    Core -->|"/api/encrypt & /api/decrypt"| Crypto
+    Core -->|"/api/encrypt, /api/decrypt, /api/visualizer/*"| Crypto
     ShareUI --> Auth
     ShareUI --> Access
     Access --> Crypto

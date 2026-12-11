@@ -30,8 +30,14 @@ CryptX addresses these gaps with the following objectives:
 
 - **Encryption (`/encrypt` -> `POST /api/encrypt`):** Supports files from `0` bytes (valid empty files) up to **20 MiB** (`20,971,520` bytes). Requires matching passwords of at least `12` Unicode characters (`<= 1,024` UTF-8 bytes), uses fresh CSPRNG `16`-byte salt + `12`-byte nonce per encryption, and returns `<sanitized-name>.cryptx` with `Cache-Control: no-store`.
 - **Decryption (`/decrypt` -> `POST /api/decrypt`):** Validates magic bytes, header bounds, strict UTF-8 JSON, `format_version == 1`, and allowlisted Argon2id parameters **before** running key derivation. Restores original bytes and sanitized filename only after AES-256-GCM verifies both ciphertext and exact raw AAD header bytes.
-- **Tamper & Error Protection:** Wrong passwords, altered ciphertext, modified GCM tags, malformed JSON, and header-metadata edits all produce the identical generic `DECRYPTION_FAILED` JSON response with zero plaintext released.
+- **Integrity & Authentication:** Wrong passwords, altered ciphertext, modified GCM tags, malformed JSON, and header-metadata edits all produce the identical generic `DECRYPTION_FAILED` JSON response with zero plaintext released.
 - **No Password Recovery:** Keys are derived solely from the user password and package salt; lost passwords cannot be recovered.
+
+### 2. Encryption Process Visualizer (`/visualizer`)
+
+- **Live Encryption Walkthrough (7 Steps):** Select File -> Random `16`-byte Salt (`hex`) -> Argon2id Key Derivation (`19,456 KiB`, `t=2`, `p=1`, 256-bit key strictly withheld) -> `12`-byte Nonce (`hex`) -> AES-256-GCM Encryption -> `.cryptx` Container Byte-Map (`MAGIC | len | JSON | ciphertext | tag`) -> Real `.cryptx` Download (with optional one-click load into the Decryption tab).
+- **Live Decryption Walkthrough (8 Steps):** Select `.cryptx` Package -> Pre-KDF Container/JSON Validation -> Salt & KDF Policy Extraction -> Argon2id Key Derivation -> Nonce & Ciphertext Extraction -> AES-GCM Decryption -> 16-Byte Tag Validation -> Authenticated Original File Download.
+- **Beginner & Technical Views:** Toggle seamlessly between Beginner and Technical explanations with expandable deep-dive notes and authenticated UTF-8 JSON header inspection, driven by `POST /api/visualizer/encrypt` and `POST /api/visualizer/decrypt` on top of the unaltered `crypto/` engine (`visualizer.py`).
 
 ### 2. CryptX Secure Share (`/auth` · `/share-file` · `/shared` · `/invitations` · `/share/...`)
 
@@ -134,6 +140,7 @@ Open `http://127.0.0.1:5000` in your browser:
 - **Dashboard:** `http://127.0.0.1:5000/`
 - **Encrypt File:** `http://127.0.0.1:5000/encrypt`
 - **Decrypt File:** `http://127.0.0.1:5000/decrypt`
+- **Process Visualizer:** `http://127.0.0.1:5000/visualizer`
 - **Math Lab:** `http://127.0.0.1:5000/mathlab`
 - **About:** `http://127.0.0.1:5000/about`
 - **Sign In / Identity:** `http://127.0.0.1:5000/auth`
@@ -148,7 +155,7 @@ Open `http://127.0.0.1:5000` in your browser:
 D:\venvs\cryptx\Scripts\python.exe -m pytest -v
 ```
 
-See [`docs/testing.md`](docs/testing.md) for full test coverage (`127 passed, 0 failed, 0 skipped`) and Chrome headless E2E details.
+See [`docs/testing.md`](docs/testing.md) for full test coverage (`132 passed, 0 failed, 0 skipped`) and Chrome headless E2E details.
 
 ---
 
@@ -263,8 +270,9 @@ Every variable below is read directly by [`config.py`](config.py):
 
 ```text
 CryptX/
-├── app.py                        # Flask app factory, core page routes, /health, /api/encrypt, /api/decrypt
+├── app.py                        # Flask app factory, core page routes, /health, /api/encrypt, /api/decrypt, /visualizer
 ├── config.py                     # .env loader, typed environment configuration, 20 MiB limits
+├── visualizer.py                 # Encryption/decryption step telemetry backed by unaltered crypto/ engine
 ├── requirements.txt              # Pinned runtime & test dependencies (Flask, cryptography, argon2-cffi, pytest)
 ├── .env.example                  # Documented safe configuration template
 ├── .gitignore                    # Excludes .venv/, .env, SQLite DBs/WALs, dev_outbox/, storage/, *.cryptx
@@ -298,7 +306,7 @@ CryptX/
     ├── security.md               # Security model, mandatory disclosures, deployment & remaining risks
     ├── dms_mapping.md            # Explicit CS35 Discrete Mathematical Structures syllabus mapping
     ├── academic_mapping.md       # CS35 worked numerical examples & formulas companion
-    ├── testing.md                # Full test matrix (127 pytest + Chrome E2E + pip-audit)
+    ├── testing.md                # Full test matrix (132 pytest + Chrome E2E + pip-audit)
     └── screenshots/              # Desktop (1280x800) & Mobile (375x812) UI verification PNGs
 ```
 
@@ -309,6 +317,6 @@ CryptX/
 - [`docs/architecture.md`](docs/architecture.md) — End-to-end architecture, SQLite schema `v1`–`v3`, APIs, and Mermaid diagrams
 - [`docs/algorithms.md`](docs/algorithms.md) — `.cryptx` v1 specification, Argon2id/AES-GCM details, and benchmarks
 - [`docs/security.md`](docs/security.md) — Security model, honest disclosures, and remote deployment guidance
-- [`docs/testing.md`](docs/testing.md) — Complete test matrix, `pytest` (`127 passed`), Chrome CDP E2E workflows, and `pip-audit` results
+- [`docs/testing.md`](docs/testing.md) — Complete test matrix, `pytest` (`132 passed`), Chrome CDP E2E workflows, and `pip-audit` results
 - [`docs/dms_mapping.md`](docs/dms_mapping.md) — Detailed CS35 Discrete Mathematical Structures alignment & gaps
 - [`docs/sharing_architecture.md`](docs/sharing_architecture.md) — Original Stage 7A Secure Share architecture design document
