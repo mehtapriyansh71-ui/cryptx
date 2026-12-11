@@ -692,6 +692,12 @@ class ShareService:
             )
 
         if raw_token is not None and raw_token.strip():
+            window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+            ip_limit = int(self.app.config.get("AUTH_IP_RATE_LIMIT_MAX", 20))
+            client_ip = (request.remote_addr or "unknown").strip()[:64]
+            self.identity_repo.check_and_record_rate_limit(
+                ((f"recv_verify_submit_ip:{client_ip}", ip_limit, window),)
+            )
             token = validate_opaque_token_input(raw_token)
             challenge = self.identity_repo.consume_challenge_by_token(
                 purpose="recipient_verify",
@@ -700,6 +706,12 @@ class ShareService:
                 expected_email=ctx.invitation.recipient_email,
             )
         elif raw_email is not None and raw_code is not None:
+            window = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+            ip_limit = int(self.app.config.get("AUTH_IP_RATE_LIMIT_MAX", 20))
+            client_ip = (request.remote_addr or "unknown").strip()[:64]
+            self.identity_repo.check_and_record_rate_limit(
+                ((f"recv_verify_submit_ip:{client_ip}", ip_limit, window),)
+            )
             email = normalize_email(raw_email)
             if email != ctx.invitation.recipient_email:
                 raise AccessDeniedError("Invalid or expired verification credentials.")
@@ -957,6 +969,19 @@ class ShareService:
                 "Inline browser viewing rejected: decrypted content does not carry a valid %PDF- signature."
             )
 
+        # Post-KDF authorization re-check eliminates TOCTOU window if revoked/deleted during Argon2id.
+        try:
+            ctx = self.evaluate_share_access(
+                share_id=ctx.invitation.id,
+                require_verified_grant=True,
+                require_password_unlocked=True,
+                require_permission="view",
+            )
+        except Exception:
+            del plaintext
+            raise
+
+        assert ctx.grant is not None
         self.share_repo.record_access_event(
             share_id=ctx.invitation.id,
             file_id=ctx.stored_file.id,
@@ -986,6 +1011,19 @@ class ShareService:
         safe_stored_name = sanitize_filename(ctx.stored_file.original_filename)
         download_name = safe_dec_name or safe_stored_name
 
+        # Post-KDF authorization re-check eliminates TOCTOU window if revoked/deleted during Argon2id.
+        try:
+            ctx = self.evaluate_share_access(
+                share_id=ctx.invitation.id,
+                require_verified_grant=True,
+                require_password_unlocked=True,
+                require_permission="download",
+            )
+        except Exception:
+            del plaintext
+            raise
+
+        assert ctx.grant is not None
         self.share_repo.record_access_event(
             share_id=ctx.invitation.id,
             file_id=ctx.stored_file.id,

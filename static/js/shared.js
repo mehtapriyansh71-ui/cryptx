@@ -491,6 +491,7 @@
       showStatus("is-success", "Shared File Deleted", "Encrypted package removed and all invitations revoked.");
       await Promise.all([loadFiles(), state.selectedFileId === fileId ? loadDetail() : Promise.resolve()]);
     } catch (err) {
+      state.confirmDeleteFileId = null;
       showStatus("is-error", err.code, err.message);
       await loadFiles();
     } finally {

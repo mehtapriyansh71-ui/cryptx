@@ -293,6 +293,13 @@ class AuthService:
         raw_code: str | None = None,
     ) -> AuthVerificationResult:
         """Verify either a magic link token or an email-bound code and issue a rotated session."""
+        window_seconds = int(self.app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 900))
+        ip_limit = int(self.app.config.get("AUTH_IP_RATE_LIMIT_MAX", 20))
+        raw_ip = request.remote_addr or "unknown"
+        self.repo.check_and_record_rate_limit(
+            ((f"auth_verify_ip:{raw_ip.strip()[:64]}", ip_limit, window_seconds),)
+        )
+
         if raw_token is not None and raw_token.strip():
             token = validate_opaque_token_input(raw_token)
             challenge = self.repo.consume_challenge_by_token(
